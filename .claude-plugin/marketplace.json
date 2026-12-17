@@ -1,0 +1,28 @@
+{
+  "name": "codeblocks",
+  "owner": {
+    "name": "Bex"
+  },
+  "metadata": {
+    "description": "CodeBlocks: see your project as a map of features inside Claude Code",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "codeblocks-pane",
+      "source": "./plugins/codeblocks-pane",
+      "description": "Shows the project as a map of features in a pane beside the chat, with a status and a log for each feature. Runs inside Claude Code; no website.",
+      "version": "0.1.0",
+      "author": {
+        "name": "Bex"
+      },
+      "license": "MIT",
+      "keywords": [
+        "codebase-map",
+        "features",
+        "pane",
+        "status"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,155 @@
+{
+  "project": "codeBlocks",
+  "blocks": [
+    {
+      "id": "pane",
+      "name": "Pane",
+      "parent": null,
+      "summary": "What you see and press: feature buttons, status buttons, the log, the focus button, the slash command, and the hooks that log Claude's edits and guard a focused feature.",
+      "files": [
+        "plugins/codeblocks-pane/hooks/register.tsx"
+      ],
+      "entrypoints": [
+        "/codeblocks",
+        "/codeblocks map",
+        "/codeblocks focus <feature>",
+        "update_blocks tool"
+      ],
+      "status": "untested",
+      "statusNote": "9 tests pass on the app's engine. The buttons and the new focus control have not been tried in the live pane."
+    },
+    {
+      "id": "model",
+      "name": "Map rules",
+      "parent": null,
+      "summary": "Pure logic: what a level shows, which blocks are linked, each block's rolled-up status, the context pack for a focused block, and whether a file is outside it.",
+      "files": [
+        "plugins/codeblocks-pane/hooks/graph.ts"
+      ],
+      "status": "working",
+      "statusNote": "Tests cover levels, links and the status roll-up."
+    },
+    {
+      "id": "mapping",
+      "name": "Mapping",
+      "parent": null,
+      "summary": "Builds the map from the code: a scan, then grouping into features.",
+      "files": []
+    },
+    {
+      "id": "mapping.scan",
+      "name": "Project scan",
+      "parent": "mapping",
+      "summary": "Lists the source files once and pulls out exports, routes and resolved imports.",
+      "files": [
+        "plugins/codeblocks-pane/hooks/scan.ts"
+      ],
+      "status": "working",
+      "statusNote": "Tests cover path aliases, relative imports and a full scan through stand-in files."
+    },
+    {
+      "id": "mapping.grouping",
+      "name": "Grouping",
+      "parent": "mapping",
+      "summary": "Turns a scan into blocks: by asking Claude, or from the folder tree. Guarantees every file lands in one block.",
+      "files": [
+        "plugins/codeblocks-pane/hooks/mapping.ts"
+      ],
+      "status": "untested",
+      "statusNote": "Folder grouping and the no-silent-fallback rule are tested. Grouping by the real Claude model has not run yet."
+    },
+    {
+      "id": "tests",
+      "name": "Tests",
+      "parent": null,
+      "summary": "The plugin's own test suite.",
+      "files": [
+        "plugins/codeblocks-pane/tests/pane.test.tsx"
+      ],
+      "status": "working",
+      "statusNote": "9 of 9 pass."
+    }
+  ],
+  "groupedBy": "model",
+  "edges": [
+    {
+      "from": "mapping.grouping",
+      "to": "mapping.scan",
+      "weight": 1,
+      "via": [
+        {
+          "from": "plugins/codeblocks-pane/hooks/mapping.ts",
+          "to": "plugins/codeblocks-pane/hooks/scan.ts"
+        }
+      ]
+    },
+    {
+      "from": "pane",
+      "to": "model",
+      "weight": 1,
+      "via": [
+        {
+          "from": "plugins/codeblocks-pane/hooks/register.tsx",
+          "to": "plugins/codeblocks-pane/hooks/graph.ts"
+        }
+      ]
+    },
+    {
+      "from": "pane",
+      "to": "mapping.grouping",
+      "weight": 1,
+      "via": [
+        {
+          "from": "plugins/codeblocks-pane/hooks/register.tsx",
+          "to": "plugins/codeblocks-pane/hooks/mapping.ts"
+        }
+      ]
+    },
+    {
+      "from": "tests",
+      "to": "model",
+      "weight": 1,
+      "via": [
+        {
+          "from": "plugins/codeblocks-pane/tests/pane.test.tsx",
+          "to": "plugins/codeblocks-pane/hooks/graph.ts"
+        }
+      ]
+    },
+    {
+      "from": "tests",
+      "to": "mapping.grouping",
+      "weight": 1,
+      "via": [
+        {
+          "from": "plugins/codeblocks-pane/tests/pane.test.tsx",
+          "to": "plugins/codeblocks-pane/hooks/mapping.ts"
+        }
+      ]
+    },
+    {
+      "from": "tests",
+      "to": "mapping.scan",
+      "weight": 1,
+      "via": [
+        {
+          "from": "plugins/codeblocks-pane/tests/pane.test.tsx",
+          "to": "plugins/codeblocks-pane/hooks/scan.ts"
+        }
+      ]
+    }
+  ],
+  "fileHashes": {
+    "plugins/codeblocks-pane/hooks/graph.ts": "e303520af429",
+    "plugins/codeblocks-pane/hooks/mapping.ts": "3accd30a6cd0",
+    "plugins/codeblocks-pane/hooks/register.tsx": "732e95e4670c",
+    "plugins/codeblocks-pane/hooks/scan.ts": "868579671683",
+    "plugins/codeblocks-pane/tests/pane.test.tsx": "27375b6839f4"
+  },
+  "coverage": {
+    "total": 5,
+    "assigned": 5,
+    "unassigned": []
+  },
+  "generatedAt": "2026-12-17T21:20:30.765Z"
+}

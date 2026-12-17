@@ -1,0 +1,114 @@
+{
+  "pane": [
+    {
+      "at": "2026-12-17T21:15:10.000Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked needs testing: 8 tests pass on the app's engine and the layout is accepted on all four surfaces. The buttons have not been looked at in the live pane."
+    },
+    {
+      "at": "2026-12-17T21:15:10.000Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Replaced the circle drawing with real buttons; details and log now open under the pressed feature."
+    },
+    {
+      "at": "2026-12-17T21:15:10.000Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added a watcher: the pane reloads the map when the file changes on disk."
+    },
+    {
+      "at": "2026-12-17T21:15:10.000Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Claude's update_blocks tool ran live for the first time and logged a note."
+    },
+    {
+      "at": "2026-12-17T21:20:30.000Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Focus moved in from the older plugin: a Focus Claude here button, the feature context beside each prompt, and an ask before edits to unrelated features. Tested with stand-ins, not yet tried live."
+    },
+    {
+      "at": "2026-12-17T21:24:25.352Z",
+      "kind": "note",
+      "by": "you",
+      "text": "Focused Claude on this feature"
+    },
+    {
+      "at": "2026-12-17T21:24:38.785Z",
+      "kind": "note",
+      "by": "you",
+      "text": "Released Claude from this feature"
+    },
+    {
+      "at": "2026-12-17T21:35:27.296Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Connections now read as two rows under a pressed feature (Relies on / Changing it affects), and features are sorted into Working, Needs testing and Broken groups. 9 tests pass; not yet seen live."
+    },
+    {
+      "at": "2026-12-17T21:35:27.297Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Focus button confirmed live by the user: clicking it saved and removed the focus file and logged both. The context beside prompts and the edit guard are still untried live."
+    },
+    {
+      "at": "2026-12-17T21:35:56.975Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "User confirmed in the live pane that the status groups and the Relies on / Changing it affects rows look right. Focus context and the edit guard are still untried live, so the status stays at needs testing."
+    }
+  ],
+  "model": [
+    {
+      "at": "2026-12-17T21:15:10.000Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: Tests cover levels, links and the status roll-up."
+    },
+    {
+      "at": "2026-12-17T21:20:30.000Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added the context pack and the outside-the-focus rule, with tests."
+    }
+  ],
+  "mapping.scan": [
+    {
+      "at": "2026-12-17T21:15:10.000Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: Tests cover path aliases, relative imports and a full scan through stand-in files."
+    }
+  ],
+  "mapping.grouping": [
+    {
+      "at": "2026-12-17T21:15:10.000Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked needs testing: Folder grouping and the no-silent-fallback rule are tested. Grouping by the real Claude model has not run yet."
+    },
+    {
+      "at": "2026-12-17T21:15:10.000Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added Map by folders as its own button; asking Claude never falls back to it silently."
+    }
+  ],
+  "tests": [
+    {
+      "at": "2026-12-17T21:15:10.000Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: 8 of 8 pass."
+    },
+    {
+      "at": "2026-12-17T21:20:30.000Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Now 9 tests, including focus end to end."
+    }
+  ]
+}
