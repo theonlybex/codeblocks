@@ -266,3 +266,71 @@ export function outsideFocus(
 
   return idx.ancestors(owner.id).map(x => idx.byId.get(x)?.name ?? x).join(' → ')
 }
+
+// Where a block's notes are kept, relative to the project.
+export const noteFile = (id: string) =>
+  `.codeblocks/notes/${id.replace(/[^A-Za-z0-9._-]/g, '_')}.md`
+
+const NOTE_CAP = 6000
+const INDEX_LINE = 140
+
+// What Claude is handed the first time it opens a file of a block: where it
+// is, what the block is tied to, and the notes kept for it.
+export function arrivalNote(
+  map: FeatureMap,
+  idx: Index,
+  id: string,
+  notes: string | undefined,
+): string | null {
+  const block = idx.byId.get(id)
+  if (!block) return null
+  const path = idx.ancestors(id).map(x => idx.byId.get(x)?.name ?? x).join(' → ')
+  const ties = connectionsOf(map, idx, id)
+  const names = (list: Connection[]) =>
+    list.map(c => idx.byId.get(c.id)?.name ?? c.id).join(', ') || 'nothing else'
+  const kept = (notes ?? '').trim()
+  const lines = [
+    `[CodeBlocks] You are now in the feature "${path}" (\`${id}\`), status: ${STATUS_WORD[statusOf(idx, idx.subtree(id))]}.`,
+    block.summary ?? '',
+    `Relies on: ${names(ties.filter(c => c.dir !== 'used-by'))}. Changing it affects: ${names(ties.filter(c => c.dir !== 'uses'))}.`,
+    `Notes kept for this feature (${noteFile(id)}):`,
+    kept === ''
+      ? 'None yet.'
+      : kept.length > NOTE_CAP
+        ? `${kept.slice(0, NOTE_CAP)}\n… (cut here; the rest is in the file)`
+        : kept,
+    'If you learn something worth keeping about this feature (how it works, a trap, a decision), save it with the update_blocks tool\'s "learned" field.',
+  ]
+
+  return lines.filter(l => l !== '').join('\n')
+}
+
+// The overarching file: every feature in a line, so Claude can go straight
+// to the one it needs. It names no status, so it reads the same all session.
+export function featureIndex(map: FeatureMap, idx: Index): string {
+  const line = (id: string, indent: string) => {
+    const b = idx.byId.get(id)
+    if (!b) return []
+    // One whole sentence, or a cut at a word with a mark: never mid-word.
+    const whole = (b.summary ?? '').replace(/\s+/g, ' ').trim()
+    const sentence = /^.*?[.!?](?=\s|$)/.exec(whole)?.[0] ?? whole
+    const summary =
+      sentence.length <= INDEX_LINE
+        ? sentence
+        : `${sentence.slice(0, sentence.lastIndexOf(' ', INDEX_LINE))}…`
+
+    return [`${indent}- ${b.name} (\`${b.id}\`)${summary ? `: ${summary}` : ''}`]
+  }
+  const rows: string[] = []
+  for (const id of idx.children.get(null) ?? []) {
+    rows.push(...line(id, ''))
+    for (const kid of idx.children.get(id) ?? []) rows.push(...line(kid, '  '))
+  }
+
+  return [
+    '# CodeBlocks: the features of this project',
+    'This project is mapped into features. You do not need to read about them up front: the first time you open a file of a feature with the Read tool, its notes are handed to you beside the file. To go straight to a feature, open its files (listed per feature in .codeblocks/map.json); its notes live in .codeblocks/notes/<feature id>.md.',
+    ...rows.slice(0, 80),
+    ...(rows.length > 80 ? [`- and ${rows.length - 80} more in .codeblocks/map.json`] : []),
+  ].join('\n')
+}

@@ -6,9 +6,12 @@ import {
   STATUS_COLOR,
   STATUS_WORD,
   computeLevel,
+  arrivalNote,
   connectionsOf,
   contextPack,
+  featureIndex,
   indexMap,
+  noteFile,
   outsideFocus,
 } from './graph'
 import type { MapNode } from './graph'
@@ -25,6 +28,10 @@ const LOG_SHOWN = 10
 const LOG_KEPT = 200
 const WATCH_MS = 4000
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
+// Opening a file of a feature is arriving there, whether to read or to edit.
+const ARRIVAL_TOOLS = new Set(['Read', ...EDIT_TOOLS])
+const NOTES_SHOWN = 2400
+const MAIN_LOOP = 'main'
 const STATUSES: Status[] = ['working', 'untested', 'broken']
 const GROUP_TITLE: Record<Status, string> = {
   working: 'Working',
@@ -60,6 +67,14 @@ const focusAtom = atom(
   { plugin: 'codeblocks-pane', key: 'focus' } as const,
   null as string | null,
 )
+const NO_NOTES: Record<string, string> = {}
+const notesAtom = atom({ plugin: 'codeblocks-pane', key: 'notes' } as const, NO_NOTES, {
+  shape: 'notes-1',
+})
+const NONE_SEEN: string[] = []
+const seenAtom = atom({ plugin: 'codeblocks-pane', key: 'seen' } as const, NONE_SEEN)
+// Loops that have been given the feature index this session.
+const briefedAtom = atom({ plugin: 'codeblocks-pane', key: 'briefed' } as const, NONE_SEEN)
 
 const isBusy = (job: Job) => job.phase !== 'idle' && job.phase !== 'error'
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
@@ -131,6 +146,11 @@ async function save($: EngineInterface, file: string, value: unknown): Promise<v
   await $.fs.write(`${root}/${file}`, JSON.stringify(value, null, 2) + '\n')
 }
 
+async function saveText($: EngineInterface, file: string, text: string): Promise<void> {
+  const root = await $.session.root()
+  await $.fs.write(`${root}/${file}`, text)
+}
+
 // Adds a line to a block's history. A repeat of the last edit (same file,
 // same request) counts up instead of adding a line.
 async function addLog($: EngineInterface, blockId: string, entry: LogEntry): Promise<void> {
@@ -181,15 +201,10 @@ async function setStatus(
   return true
 }
 
-// An edit Claude just made: find the block that owns the file and log it.
-async function noteEdit($: EngineInterface, path: string): Promise<void> {
-  const map = await read($, mapAtom)
-  if (!map) return
-  const root = await $.session.root()
-  const file = path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path
-  if (file.startsWith('/') || file.startsWith('.codeblocks/')) return
+// The block a project file belongs to. A file the map does not list (a new
+// one) belongs with the block that owns most of its folder.
+function ownerOf(map: FeatureMap, file: string): string | undefined {
   let owner = map.blocks.find(b => b.files.includes(file))?.id
-  // A new file belongs with the block that owns most of its folder.
   let dir = file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : ''
   while (owner === undefined && dir !== '') {
     const count = new Map<string, number>()
@@ -200,6 +215,113 @@ async function noteEdit($: EngineInterface, path: string): Promise<void> {
     owner = [...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
     dir = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : ''
   }
+
+  return owner
+}
+
+// A path as the map spells it: relative to the project, or null outside it.
+async function projectFile($: EngineInterface, path: string): Promise<string | null> {
+  const root = await $.session.root()
+  const file = path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path
+
+  return file.startsWith('/') ? null : file
+}
+
+// Every block's notes file that exists, by block id.
+async function loadNotes($: EngineInterface, map: FeatureMap | null): Promise<Record<string, string>> {
+  if (!map) return {}
+  const root = await $.session.root()
+  const found = await Promise.all(
+    map.blocks.map(async b => {
+      try {
+        const path = `${root}/${noteFile(b.id)}`
+
+        return (await $.fs.exists(path)) ? ([b.id, await $.fs.read(path)] as const) : null
+      } catch {
+        return null
+      }
+    }),
+  )
+
+  return Object.fromEntries(found.filter((x): x is readonly [string, string] => x !== null))
+}
+
+// One block's notes, read again: you or Claude may have edited the file.
+async function refreshNote($: EngineInterface, blockId: string): Promise<void> {
+  try {
+    const path = `${await $.session.root()}/${noteFile(blockId)}`
+    const text = (await $.fs.exists(path)) ? await $.fs.read(path) : ''
+    await update($, notesAtom, notes => {
+      if ((notes[blockId] ?? '') === text) return notes
+      const { [blockId]: _dropped, ...rest } = notes
+
+      return text === '' ? rest : { ...rest, [blockId]: text }
+    })
+  } catch {
+    // Unreadable now: the pane keeps what it had.
+  }
+}
+
+// Something worth knowing next time, added to the block's notes file.
+async function learn($: EngineInterface, block: Block, text: string): Promise<void> {
+  await refreshNote($, block.id)
+  const before = ((await read($, notesAtom))[block.id] ?? '').trimEnd()
+  const day = new Date().toISOString().slice(0, 10)
+  const head = before === '' ? `# ${block.name}\n` : before
+  const next = `${head}\n- ${day}: ${text.replace(/\s+/g, ' ').trim()}\n`
+  await saveText($, noteFile(block.id), next)
+  await update($, notesAtom, notes => ({ ...notes, [block.id]: next }))
+  await addLog($, block.id, {
+    at: new Date().toISOString(),
+    kind: 'note',
+    by: 'claude',
+    text: `Added to the notes: ${text.replace(/\s+/g, ' ').trim().slice(0, 200)}`,
+  })
+}
+
+// Claude just opened a project file. The first time it reaches a feature in
+// a request, it is handed that feature's notes (its parent's first).
+// `who` is the loop that opened it: the main conversation and each subagent
+// arrive separately, since none of them has read what another was handed.
+async function arrive($: EngineInterface, path: string, who: string): Promise<string | null> {
+  const map = await read($, mapAtom)
+  const file = map ? await projectFile($, path) : null
+  if (!map || file === null) return null
+  if (file.startsWith('.codeblocks/')) {
+    // Claude read or wrote a notes file itself: keep the pane in step.
+    const block = map.blocks.find(b => noteFile(b.id) === file)
+    if (block) await refreshNote($, block.id)
+
+    return null
+  }
+  const owner = ownerOf(map, file)
+  if (owner === undefined) return null
+  const idx = indexMap(map)
+  const seen = await read($, seenAtom)
+  const fresh = idx.ancestors(owner).filter(id => !seen.includes(`${who}|${id}`))
+  if (fresh.length === 0) return null
+  await update($, seenAtom, list => [...new Set([...list, ...fresh.map(id => `${who}|${id}`)])])
+  const notes = await read($, notesAtom)
+  const handed = fresh
+    .map(id => arrivalNote(map, idx, id, notes[id]))
+    .filter((x): x is string => x !== null)
+  // A subagent starts with no picture of the project: its first arrival
+  // brings the index of features too. The main conversation gets the index
+  // with the session's first prompt.
+  if (who !== MAIN_LOOP && !(await read($, briefedAtom)).includes(who)) {
+    await update($, briefedAtom, list => [...list, who])
+    handed.unshift(featureIndex(map, idx))
+  }
+
+  return handed.join('\n\n')
+}
+
+// An edit Claude just made: find the block that owns the file and log it.
+async function noteEdit($: EngineInterface, path: string): Promise<void> {
+  const map = await read($, mapAtom)
+  const file = map ? await projectFile($, path) : null
+  if (!map || file === null || file.startsWith('.codeblocks/')) return
+  const owner = ownerOf(map, file)
   if (owner === undefined) return
   const task = await read($, taskAtom)
   await addLog($, owner, {
@@ -293,7 +415,10 @@ export const register: Register = on => {
         'Call it when you finish or test work on a feature. Set status "working" only after you ran the ' +
         'feature or its tests and they passed, "broken" when it fails, "untested" when it is built but ' +
         'not verified. Always give a one-line note saying what you did or how you tested it: the note ' +
-        "goes in that feature's log. Block ids and names are in .codeblocks/map.json.",
+        "goes in that feature's log. When you learned something a later session should know about a " +
+        'feature (how it works, a trap, a decision and why), put it in "learned": it is added to that ' +
+        "feature's notes, which you are handed the next time you open one of its files. " +
+        'Block ids and names are in .codeblocks/map.json.',
       inputSchema: {
         type: 'object',
         required: ['updates'],
@@ -302,11 +427,15 @@ export const register: Register = on => {
             type: 'array',
             items: {
               type: 'object',
-              required: ['block', 'note'],
+              required: ['block'],
               properties: {
                 block: { type: 'string', description: 'Block id (e.g. "auth.login") or name' },
                 status: { type: 'string', enum: STATUSES },
                 note: { type: 'string', description: 'What was done or how it was tested' },
+                learned: {
+                  type: 'string',
+                  description: 'One thing worth knowing next time, kept in the feature notes',
+                },
               },
             },
           },
@@ -321,6 +450,9 @@ export const register: Register = on => {
     await update($, logAtom, await loadLog($).then(log => () => log))
     const focused = await loadFocus($)
     await update($, focusAtom, () => focused)
+    const notes = await loadNotes($, map)
+    await update($, notesAtom, () => notes)
+    await update($, briefedAtom, () => [])
     if (map) void $.ui.open({ id: PANE, title: TITLE })
 
     // Keep the pane in step with the files: Claude, or you, may edit them.
@@ -395,12 +527,30 @@ export const register: Register = on => {
     if (text !== '' && !text.startsWith('/') && e.isMeta !== true) {
       await update($, taskAtom, () => text.replace(/\s+/g, ' ').slice(0, 140))
     }
+    // A new request: every feature's notes may be handed over once more.
+    await update($, seenAtom, () => [])
+    const map = e.command === undefined && e.isMeta !== true ? await read($, mapAtom) : null
+    if (!map) return next(e)
+    const idx = indexMap(map)
+    const extra: string[] = []
+    // The overarching file: one line per feature, with the session's first
+    // prompt, so Claude can go straight to the feature it needs.
+    if (!(await read($, briefedAtom)).includes(MAIN_LOOP)) {
+      await update($, briefedAtom, list => [...list, MAIN_LOOP])
+      extra.push(featureIndex(map, idx))
+    }
     // While a block is focused, Claude reads its context pack beside the prompt.
     const focus = await read($, focusAtom)
-    const map = focus !== null && e.command === undefined ? await read($, mapAtom) : null
-    const pack = map && focus !== null ? contextPack(map, indexMap(map), focus) : null
+    const pack = focus !== null ? contextPack(map, idx, focus) : null
+    if (!pack || focus === null) {
+      return next(extra.length ? { ...e, context: [...(e.context ?? []), ...extra] } : e)
+    }
+    // The focused feature's notes ride along, so they are not handed over twice.
+    const kept = ((await read($, notesAtom))[focus] ?? '').trim()
+    await update($, seenAtom, () => idx.ancestors(focus).map(id => `${MAIN_LOOP}|${id}`))
+    const withNotes = `${pack}\n\nNotes kept for this feature (${noteFile(focus)}):\n${kept === '' ? 'None yet.' : kept.slice(0, 6000)}`
 
-    return next(pack ? { ...e, context: [...(e.context ?? []), pack] } : e)
+    return next({ ...e, context: [...(e.context ?? []), ...extra, withNotes] })
   })
 
   // While a block is focused, an edit to an unrelated block's file is put to
@@ -429,14 +579,18 @@ export const register: Register = on => {
   // Every edit Claude makes lands in the log of the block that owns the file.
   on('tool.call', async ($, e, next) => {
     const ran = await next(e)
-    if (EDIT_TOOLS.has(e.tool) && ran.deny === undefined && ran.isError !== true) {
-      const args = e as unknown as Record<string, unknown>
-      const path = args.file_path ?? args.notebook_path
-      if (typeof path === 'string') void noteEdit($, path).catch(() => undefined)
-    }
+    if (!ARRIVAL_TOOLS.has(e.tool) || ran.deny !== undefined || ran.isError === true) return ran
+    const args = e as unknown as Record<string, unknown>
+    const path = args.file_path ?? args.notebook_path
+    if (typeof path !== 'string') return ran
+    if (EDIT_TOOLS.has(e.tool)) void noteEdit($, path).catch(() => undefined)
+    // The first file Claude opens in a feature brings that feature's notes.
+    const who = typeof args.agentId === 'string' ? args.agentId : MAIN_LOOP
+    const handed = await arrive($, path, who).catch(() => null)
 
-    return ran
+    return handed ? { ...ran, context: [...(ran.context ?? []), handed] } : ran
   })
+
 
   on('tool.run', { tool: 'mcp__codeblocks-pane__update_blocks' }, async ($, e) => {
     const map = await read($, mapAtom)
@@ -456,6 +610,11 @@ export const register: Register = on => {
         lines.push(`No block matches "${want}".`)
         continue
       }
+      const learned = typeof raw.learned === 'string' ? raw.learned.trim().slice(0, 600) : ''
+      if (learned !== '') {
+        await learn($, block, learned)
+        lines.push(`${block.name}: saved to its notes.`)
+      }
       if (isStatus(raw.status)) {
         await setStatus($, block.id, raw.status, 'claude', note || undefined)
         lines.push(`${block.name}: marked ${STATUS_WORD[raw.status]}.`)
@@ -469,12 +628,13 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button, Progress } = $.ui.resolve(e)
+    const { Box, Text, Button, Progress, Markdown } = $.ui.resolve(e)
     const map = await read($, mapAtom)
     const nav = await read($, navAtom)
     const job = await read($, jobAtom)
     const log = await read($, logAtom)
     const savedFocus = await read($, focusAtom)
+    const notes = await read($, notesAtom)
 
     const status = isBusy(job) ? (
       <Progress label={job.note} />
@@ -557,7 +717,12 @@ export const register: Register = on => {
           key={`block:${node.id}`}
           label={`${node.block.name}, ${STATUS_WORD[node.status]}`}
           plain
-          onPress={() => go({ view, selected: isPicked ? null : node.id })}
+          onPress={() => {
+            // The notes file may have been edited since it was last read.
+            if (!isPicked) void refreshNote($, node.id)
+
+            return go({ view, selected: isPicked ? null : node.id })
+          }}
         >
           <Box
             flexDirection="column"
@@ -668,6 +833,43 @@ export const register: Register = on => {
                   {s === 'working' ? 'Working' : s === 'untested' ? 'Needs testing' : 'Broken'}
                 </Button>
               ))}
+            </Box>
+          </Box>
+          <Box flexDirection="column" gap="sm">
+            <Text dimColor size="caption" weight="semibold">NOTES</Text>
+            {(notes[block.id] ?? '').trim() === '' ? (
+              <Text dimColor size="footnote">
+                No notes yet. Claude is handed a feature's notes the first time
+                it opens one of its files, and adds to them as it learns.
+              </Text>
+            ) : (
+              <Markdown
+                text={
+                  (notes[block.id] as string).length > NOTES_SHOWN
+                    ? `${(notes[block.id] as string).slice(0, NOTES_SHOWN)}\n\n…the rest is in ${noteFile(block.id)}`
+                    : (notes[block.id] as string)
+                }
+              />
+            )}
+            <Box flexDirection="row">
+              <Button
+                key="write-notes"
+                onPress={() =>
+                  $.prompt
+                    .submit({
+                      text:
+                        `Write the CodeBlocks notes for the feature "${block.name}" (\`${block.id}\`). ` +
+                        `Read its files (listed for that id in .codeblocks/map.json), then write ${noteFile(block.id)}: ` +
+                        'what the feature does, how it works, and what to watch out for when changing it, in under 40 lines. ' +
+                        'Keep anything already in the file that is still true.',
+                    })
+                    .then(() => undefined)
+                }
+              >
+                {(notes[block.id] ?? '').trim() === ''
+                  ? 'Have Claude write the notes'
+                  : 'Have Claude update the notes'}
+              </Button>
             </Box>
           </Box>
           <Box flexDirection="column">

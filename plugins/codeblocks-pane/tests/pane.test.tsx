@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import type { FeatureMap } from '../types'
-import { computeLevel, indexMap, statusOf, tally } from '../hooks/graph'
+import { computeLevel, featureIndex, indexMap, statusOf, tally } from '../hooks/graph'
 import { assemble, draftsFromFolders, parseDrafts } from '../hooks/mapping'
 import { analyze, readAliases } from '../hooks/scan'
 
@@ -96,6 +96,16 @@ test('a level shows features with their parts, each with a rolled-up status', ()
     'auth.login|auth.session', 'auth.login|core', 'auth.session|cart',
   ])
   expect(statusOf(idx, ['auth.login', 'core'])).toBe('working')
+  // An index line is a whole sentence, or is cut at a word and marked.
+  const long: FeatureMap = {
+    project: 'p',
+    blocks: [{ id: 'a', name: 'A', parent: null, summary: `${'word '.repeat(40)}end. Second sentence.`, files: ['a.ts'] }],
+    edges: [],
+  }
+  const row = featureIndex(long, indexMap(long)).split('\n').find(l => l.startsWith('- A')) ?? ''
+  expect(row.endsWith('word…')).toBe(true)
+  expect(row.length < 170).toBe(true)
+  expect(featureIndex(MAP, idx)).toContain('- Cart (`cart`): The basket.')
   expect(tally(level)).toEqual({ working: 2, untested: 1, broken: 1 })
 })
 
@@ -300,7 +310,8 @@ test('focus: one press keeps Claude in a feature, with its context and an ask be
 
   // With no focus, nothing is added and nothing is asked.
   await $.prompt.submit({ text: 'hello', wait: true, origin: { kind: 'composer' } })
-  expect(seen[0]).toBe('')
+  expect(seen[0]).toContain('CodeBlocks: the features of this project')
+  expect(seen[0]?.includes('CodeBlocks focus')).toBe(false)
   expect((await edit('src/lib/db.ts')).decision).toBe('allow')
 
   await ui.press({ key: 'block:cart' })
@@ -328,5 +339,94 @@ test('focus: one press keeps Claude in a feature, with its context and an ask be
   expect((await edit('src/lib/db.ts')).decision).toBe('allow')
   await $.prompt.submit({ text: 'bye', wait: true, origin: { kind: 'composer' } })
   expect(seen[2]).toBe('')
+  await ui.unmount()
+})
+
+test('notes: handed over the first time Claude opens a file of a feature, parent first, once per request', async ($, on) => {
+  const files = new Map<string, string>([
+    ['/work/shop/.codeblocks/map.json', JSON.stringify(MAP)],
+    ['/work/shop/.codeblocks/notes/auth.md', '# Auth\n- Sessions are cookies.'],
+    ['/work/shop/.codeblocks/notes/auth.login.md', '# Login\n- The form posts to /api/login.'],
+  ])
+  mock.clock(on)
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: 1, isLink: false } }))
+  on('command.register', () => ({ value: { command: 'codeblocks' } }))
+  on('tool.register', () => ({ value: { tool: 'mcp__codeblocks-pane__update_blocks' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.root', () => ({ value: '/work/shop' }))
+  on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
+  on('fs.read', (_, e) => {
+    const text = files.get(e.path)
+    if (text === undefined) throw new Error('missing')
+
+    return { value: text }
+  })
+  on('fs.write', (_, e) => { files.set(e.path, e.text); return { value: undefined } })
+  const prompts: string[] = []
+  on('prompt.submit', (_, e) => { prompts.push((e.context ?? []).join('\n')); return { text: e.text } })
+  on('tool.call', () => ({ result: {} }))
+
+  await $.session.start({ cwd: '/work/shop', surface: 'desktop', isInteractive: true })
+
+  // The overarching index comes with the session's first prompt, and only that one.
+  await $.prompt.submit({ text: 'hello', wait: true, origin: { kind: 'composer' } })
+  expect(prompts[0]).toContain('CodeBlocks: the features of this project')
+  expect(prompts[0]).toContain('- Auth (`auth`): Who the user is.')
+  expect(prompts[0]).toContain('  - Login (`auth.login`): Login form.')
+  await $.prompt.submit({ text: 'again', wait: true, origin: { kind: 'composer' } })
+  expect(prompts[1]).toBe('')
+
+  const open = async (file: string) =>
+    ((await $.tool.call({ tool: 'Read', file_path: `/work/shop/${file}` })).context ?? []).join('\n')
+
+  // Arriving at a part brings the feature's notes, then the part's.
+  const first = await open('src/auth/login.tsx')
+  expect(first).toContain('You are now in the feature "Auth"')
+  expect(first).toContain('Sessions are cookies.')
+  expect(first).toContain('You are now in the feature "Auth → Login"')
+  expect(first).toContain('The form posts to /api/login.')
+  expect(first.indexOf('Sessions are cookies.') < first.indexOf('The form posts')).toBe(true)
+  expect(first).toContain('Relies on: Session, Core. Changing it affects: nothing else.')
+
+  // Nothing is repeated within the request, and a sibling part brings only its own.
+  expect(await open('src/auth/login.tsx')).toBe('')
+  const sibling = await open('src/auth/session.ts')
+  expect(sibling).toContain('You are now in the feature "Auth → Session"')
+  expect(sibling).toContain('None yet.')
+  expect(sibling.includes('Sessions are cookies.')).toBe(false)
+  // A file outside the project brings nothing.
+  expect(await open('../elsewhere/x.ts')).toBe('')
+  // A subagent has read none of it: it is handed the notes for itself.
+  const sub = await $.tool.call({ tool: 'Read', file_path: '/work/shop/src/auth/login.tsx', agentId: 'agent-7' })
+  expect((sub.context ?? []).join('\n')).toContain('The form posts to /api/login.')
+  // Its first arrival also brings the index; the main conversation's did not.
+  expect((sub.context ?? []).join('\n')).toContain('CodeBlocks: the features of this project')
+  expect(first.includes('CodeBlocks: the features of this project')).toBe(false)
+  const again = await $.tool.call({ tool: 'Read', file_path: '/work/shop/src/auth/login.tsx', agentId: 'agent-7' })
+  expect(again.context ?? []).toEqual([])
+
+  // A new request starts over.
+  await $.prompt.submit({ text: 'next task', wait: true, origin: { kind: 'composer' } })
+  expect(await open('src/auth/login.tsx')).toContain('The form posts to /api/login.')
+
+  // What Claude learns is added to the feature's notes file and handed over next time.
+  const ran = await $.tool.run({
+    tool: 'mcp__codeblocks-pane__update_blocks',
+    tool_use_id: 'toolu_2',
+    updates: [{ block: 'cart', learned: 'Totals are kept in cents, never floats.' }],
+  })
+  expect(String(ran.result)).toContain('Cart: saved to its notes.')
+  const saved = files.get('/work/shop/.codeblocks/notes/cart.md') ?? ''
+  expect(saved.startsWith('# Cart\n')).toBe(true)
+  expect(saved).toContain('Totals are kept in cents, never floats.')
+  expect(await open('src/cart/store.ts')).toContain('Totals are kept in cents, never floats.')
+
+  // The pane shows the notes of the pressed feature.
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'block:cart' })
+  expect(await ui.find({ type: 'Markdown' })).toBeDefined()
+  expect(await ui.find({ key: 'write-notes' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Claude: Added to the notes: Totals are kept in cents/ })).toBeDefined()
   await ui.unmount()
 })

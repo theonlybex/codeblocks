@@ -59,6 +59,36 @@
       "kind": "note",
       "by": "claude",
       "text": "User confirmed in the live pane that the status groups and the Relies on / Changing it affects rows look right. Focus context and the edit guard are still untried live, so the status stays at needs testing."
+    },
+    {
+      "at": "2026-12-17T22:01:07.747Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added per-feature notes: handed to Claude on the first file it opens in a feature per request (parent first), a one-line feature index in the instructions, a NOTES section in the pane, and a learned field on update_blocks. Tested with stand-ins; not yet seen live."
+    },
+    {
+      "at": "2026-12-17T22:08:47.481Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Notes are now tracked per agent loop, so a subagent is handed a feature's notes even when the main conversation already saw them. Starting the first live test."
+    },
+    {
+      "at": "2026-12-17T22:11:20.288Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Live test: notes arrived beside a Read in the main session and for an Opus subagent, parent first, with no repeat on re-read; the agent's learned fact was saved to the Grouping notes. The feature index did not reach the agent through the system prompt, so it now comes with the session's first prompt"
+    },
+    {
+      "at": "2026-12-17T22:12:16.014Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Second Opus agent confirmed the fix live: the feature index arrived with its first opened file, once, followed by that feature's notes; a second file brought only its own notes."
+    },
+    {
+      "at": "2026-12-17T22:14:43.463Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Confirmed live: the feature index arrived with the first prompt of the main conversation after a reload, with whole lines and cut marks."
     }
   ],
   "model": [
@@ -73,6 +103,18 @@
       "kind": "note",
       "by": "claude",
       "text": "Added the context pack and the outside-the-focus rule, with tests."
+    },
+    {
+      "at": "2026-12-17T22:01:07.755Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added arrivalNote, featureIndex and noteFile, with tests."
+    },
+    {
+      "at": "2026-12-17T22:12:16.017Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: Index lines now end at a sentence or at a word with a mark, after a live test showed two cut mid-sentence. 10 of 10 tests pass."
     }
   ],
   "mapping.scan": [
@@ -95,6 +137,12 @@
       "kind": "note",
       "by": "claude",
       "text": "Added Map by folders as its own button; asking Claude never falls back to it silently."
+    },
+    {
+      "at": "2026-12-17T22:09:26.884Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: askModel first asks the 'sonnet' model and, if that fails for a reason other than being offline, retries exactly once with the session's own model ($.session.model()) before giving up with the UNREACH"
     }
   ],
   "tests": [
@@ -109,6 +157,12 @@
       "kind": "note",
       "by": "claude",
       "text": "Now 9 tests, including focus end to end."
+    },
+    {
+      "at": "2026-12-17T22:01:07.761Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: 10 of 10 pass, including notes arriving on first touch."
     }
   ]
 }

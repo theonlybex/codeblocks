@@ -39,6 +39,13 @@ Plugins, Add marketplace with `theonlybex/codeblocks`, then Add plugin.
 - **Press a button** to see that feature's log, its files and entrypoints, and its connections
   in plain words: what it **relies on**, and what **changing it affects**. Each name jumps
   to that feature.
+- **Notes per feature.** Each feature has a notes file, `.codeblocks/notes/<feature>.md`. Claude is
+  handed a feature's notes the first time it opens one of that feature's files in a request (the
+  parent feature's first), so it learns as it goes deeper and never reads the rest. A one-line
+  index of all features comes with the first prompt of a session, and with the first file a
+  subagent opens, so Claude can go straight to the right one.
+  Claude adds what it learns through the `update_blocks` tool, and you can edit the files by hand
+  or press **Have Claude write the notes**.
 - **The log** records every edit Claude makes to the feature's files, every status change,
   every note and every focus.
 - **Status** is set by you, with three buttons, or by Claude through the `update_blocks` tool
@@ -57,7 +64,7 @@ plugins/codeblocks-pane/
            scan.ts  mapping.ts (building the map)
   tests/   pane.test.tsx
   types/   index.d.ts
-.codeblocks/   map.json  log.json  focus.json   (this project's own map)
+.codeblocks/   map.json  log.json  notes/  focus.json   (this project's own map)
 ```
 
 ## Checks

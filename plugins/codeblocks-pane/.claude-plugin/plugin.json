@@ -1,7 +1,7 @@
 {
   "name": "codeblocks-pane",
-  "version": "0.1.0",
-  "description": "Maps the project into feature blocks once and shows the feature map in a pane beside the chat.",
+  "version": "0.2.0",
+  "description": "Shows the project as a map of features in a pane beside the chat, with a status, a log and notes for each feature.",
   "types": "./types/index.d.ts",
   "license": "MIT",
   "author": {

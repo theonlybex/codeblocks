@@ -27,7 +27,7 @@
         "plugins/codeblocks-pane/hooks/graph.ts"
       ],
       "status": "working",
-      "statusNote": "Tests cover levels, links and the status roll-up."
+      "statusNote": "Index lines now end at a sentence or at a word with a mark, after a live test showed two cut mid-sentence. 10 of 10 tests pass."
     },
     {
       "id": "mapping",
@@ -67,10 +67,9 @@
         "plugins/codeblocks-pane/tests/pane.test.tsx"
       ],
       "status": "working",
-      "statusNote": "9 of 9 pass."
+      "statusNote": "10 of 10 pass, including notes arriving on first touch."
     }
   ],
-  "groupedBy": "model",
   "edges": [
     {
       "from": "mapping.grouping",
@@ -139,17 +138,11 @@
       ]
     }
   ],
-  "fileHashes": {
-    "plugins/codeblocks-pane/hooks/graph.ts": "e303520af429",
-    "plugins/codeblocks-pane/hooks/mapping.ts": "3accd30a6cd0",
-    "plugins/codeblocks-pane/hooks/register.tsx": "732e95e4670c",
-    "plugins/codeblocks-pane/hooks/scan.ts": "868579671683",
-    "plugins/codeblocks-pane/tests/pane.test.tsx": "27375b6839f4"
-  },
   "coverage": {
     "total": 5,
     "assigned": 5,
     "unassigned": []
   },
-  "generatedAt": "2026-12-17T21:20:30.765Z"
+  "generatedAt": "2026-12-17T21:20:30.765Z",
+  "groupedBy": "model"
 }

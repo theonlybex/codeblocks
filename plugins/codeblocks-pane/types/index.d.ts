@@ -63,6 +63,12 @@ declare module 'claude-code' {
       task: string
       // The block Claude is kept inside, or null.
       focus: string | null
+      // Each block's notes file, by block id.
+      notes: Shaped<Record<string, string>>
+      // Blocks whose notes were handed over for the request in hand, as `<loop>|<block id>`.
+      seen: string[]
+      // Loops (the main conversation, each subagent) already given the feature index.
+      briefed: string[]
     }
   }
 }
