@@ -12,6 +12,10 @@ export type Block = {
   // Absent reads as 'untested': nothing is green until someone checked it.
   status?: Status
   statusNote?: string
+  // Added since you last looked at it.
+  isNew?: boolean
+  // Files added or edited since it was last tested or marked as seen.
+  changed?: string[]
 }
 
 export type Edge = {
@@ -45,6 +49,26 @@ export type LogEntry = {
   count?: number
 }
 
+// What one loop (the main conversation, or a subagent) is doing right now.
+export type Activity = { block: string; text: string; at: number }
+
+// One feature being tested by its own agent.
+export type TestRun = { block: string; agentId: string; startedAt: number; isRecorded: boolean }
+
+// Each test is its own agent, and several run at once. "Test all" starts a few
+// and keeps the rest in line.
+export type Tests = {
+  queue: string[]
+  running: TestRun[]
+  // Paused: the tests in flight finish, none starts from the line.
+  isPaused: boolean
+  // Agents told to stop: their tool calls are refused and their report dropped.
+  stopped: string[]
+}
+
+// A newer version on GitHub than the one installed, if any.
+export type Release = { current: string; latest: string } | null
+
 // Which level of the map the pane shows, and the block picked in it.
 export type Nav = { view: string | null; selected: string | null }
 
@@ -69,6 +93,10 @@ declare module 'claude-code' {
       seen: string[]
       // Loops (the main conversation, each subagent) already given the feature index.
       briefed: string[]
+      // What each loop is working on now, by loop id.
+      activity: Shaped<Record<string, Activity>>
+      tests: Shaped<Tests>
+      release: Release
     }
   }
 }

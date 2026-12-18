@@ -1,10 +1,11 @@
 {
   "name": "codeblocks-pane",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Shows the project as a map of features in a pane beside the chat, with a status, a log and notes for each feature.",
   "types": "./types/index.d.ts",
   "license": "MIT",
   "author": {
     "name": "Bex"
-  }
+  },
+  "repository": "https://github.com/theonlybex/codeblocks"
 }

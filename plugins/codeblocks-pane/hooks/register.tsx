@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Block, FeatureMap, Job, LogEntry, Nav, Status } from '../types'
+import type { Activity, Block, FeatureMap, Job, LogEntry, Nav, Release, Status, TestRun, Tests } from '../types'
 import {
   STATUS_COLOR,
   STATUS_WORD,
@@ -13,9 +13,12 @@ import {
   indexMap,
   noteFile,
   outsideFocus,
+  statusOf,
+  testBrief,
 } from './graph'
 import type { MapNode } from './graph'
 import { buildMap } from './mapping'
+import { listSourceFiles } from './scan'
 
 const PANE = 'codeblocks'
 const TITLE = 'CodeBlocks'
@@ -32,6 +35,21 @@ const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
 const ARRIVAL_TOOLS = new Set(['Read', ...EDIT_TOOLS])
 const NOTES_SHOWN = 2400
 const MAIN_LOOP = 'main'
+const TESTING_GUIDE = '.codeblocks/notes/testing.md'
+// A loop that has gone quiet this long is no longer shown as working.
+const ACTIVITY_STALE_MS = 3 * 60 * 1000
+// A test agent that never reported is given up on after this long.
+const TEST_STALE_MS = 30 * 60 * 1000
+const NEXT_TEST_MS = 250
+// "Test all" starts this many at once and keeps the rest in line.
+const MAX_FROM_LINE = 4
+// The file list is compared with the map at most this often.
+const SYNC_EVERY_MS = 15 * 1000
+// GitHub is asked for a newer version at most this often.
+const RELEASE_CHECK_MS = 7 * 24 * 60 * 60 * 1000
+const CHANGED_KEPT = 60
+const UPDATE_COMMAND =
+  'claude plugin marketplace update codeblocks && claude plugin update codeblocks-pane@codeblocks'
 const STATUSES: Status[] = ['working', 'untested', 'broken']
 const GROUP_TITLE: Record<Status, string> = {
   working: 'Working',
@@ -75,6 +93,20 @@ const NONE_SEEN: string[] = []
 const seenAtom = atom({ plugin: 'codeblocks-pane', key: 'seen' } as const, NONE_SEEN)
 // Loops that have been given the feature index this session.
 const briefedAtom = atom({ plugin: 'codeblocks-pane', key: 'briefed' } as const, NONE_SEEN)
+const NO_ACTIVITY: Record<string, Activity> = {}
+const activityAtom = atom(
+  { plugin: 'codeblocks-pane', key: 'activity' } as const,
+  NO_ACTIVITY,
+  { shape: 'activity-1' },
+)
+const NO_TESTS: Tests = { queue: [], running: [], isPaused: false, stopped: [] }
+const testsAtom = atom({ plugin: 'codeblocks-pane', key: 'tests' } as const, NO_TESTS, {
+  shape: 'tests-3',
+})
+// The test an agent is running, if it is one of ours.
+const runOf = (tests: Tests, who: unknown): TestRun | undefined =>
+  tests.running.find(r => r.agentId !== '' && r.agentId === who)
+const releaseAtom = atom({ plugin: 'codeblocks-pane', key: 'release' } as const, null as Release)
 
 const isBusy = (job: Job) => job.phase !== 'idle' && job.phase !== 'error'
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
@@ -317,12 +349,38 @@ async function arrive($: EngineInterface, path: string, who: string): Promise<st
 }
 
 // An edit Claude just made: find the block that owns the file and log it.
-async function noteEdit($: EngineInterface, path: string): Promise<void> {
+async function noteEdit($: EngineInterface, path: string, who: string): Promise<void> {
   const map = await read($, mapAtom)
   const file = map ? await projectFile($, path) : null
   if (!map || file === null || file.startsWith('.codeblocks/')) return
   const owner = ownerOf(map, file)
   if (owner === undefined) return
+  // Green means tested as it stands: an edit puts the block back to yellow.
+  const isTester = runOf(await read($, testsAtom), who) !== undefined
+  if (!isTester && map.blocks.find(b => b.id === owner)?.status === 'working') {
+    await setStatus($, owner, 'untested', 'claude', `changed since it was tested (${file})`)
+  }
+  // The map shows what changed since the block was last tested or looked at.
+  // A file the map has never seen is a new one: it joins the block.
+  if (!isTester) {
+    const isKnown = map.blocks.some(b => b.files.includes(file))
+    await update($, mapAtom, cur =>
+      cur && {
+        ...cur,
+        blocks: cur.blocks.map(b =>
+          b.id === owner
+            ? {
+                ...b,
+                files: isKnown ? b.files : [...b.files, file],
+                changed: [...new Set([...(b.changed ?? []), file])].slice(-CHANGED_KEPT),
+              }
+            : b,
+        ),
+      },
+    )
+    const saved = await read($, mapAtom)
+    if (saved) await save($, MAP_FILE, saved)
+  }
   const task = await read($, taskAtom)
   await addLog($, owner, {
     at: new Date().toISOString(),
@@ -367,6 +425,302 @@ async function setFocus($: EngineInterface, blockId: string | null): Promise<voi
   }
 }
 
+// "Looked at": the block and everything inside it stop showing as new or changed.
+async function markSeen($: EngineInterface, blockId: string): Promise<void> {
+  const map = await read($, mapAtom)
+  if (!map) return
+  const inside = new Set(indexMap(map).subtree(blockId))
+  await update($, mapAtom, cur =>
+    cur && {
+      ...cur,
+      blocks: cur.blocks.map(b => {
+        if (!inside.has(b.id) || (!b.isNew && !b.changed?.length)) return b
+        const { isNew: _new, changed: _changed, ...rest } = b
+
+        return rest
+      }),
+    },
+  )
+  const saved = await read($, mapAtom)
+  if (saved) await save($, MAP_FILE, saved)
+}
+
+let lastSync = 0
+
+// Compares the project's files with the map. New files join the block that
+// owns their folder, or start a new block when the folder is new; files that
+// are gone leave the map. No model is asked: Re-map does the naming.
+async function syncFiles($: EngineInterface, isForced = false): Promise<void> {
+  if (!isForced && Date.now() - lastSync < SYNC_EVERY_MS) return
+  lastSync = Date.now()
+  const map = await read($, mapAtom)
+  if (!map) return
+  const now = new Set(await listSourceFiles($, await $.session.root()))
+  // An empty list is a failed listing, not an emptied project.
+  if (now.size === 0) return
+  const known = new Set(map.blocks.flatMap(b => b.files))
+  const added = [...now].filter(f => !known.has(f)).sort()
+  const gone = [...known].filter(f => !now.has(f))
+  if (added.length === 0 && gone.length === 0) return
+
+  let blocks: Block[] = map.blocks.map(b => ({
+    ...b,
+    files: b.files.filter(f => now.has(f)),
+    ...(b.changed ? { changed: b.changed.filter(f => now.has(f)) } : {}),
+  }))
+  const dirOf = (f: string) => (f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : '')
+  for (const file of added) {
+    const dir = dirOf(file)
+    // The block that owns most of this very folder takes the file.
+    const tally = new Map<string, number>()
+    for (const b of blocks) {
+      const n = b.files.filter(f => dirOf(f) === dir).length
+      if (n > 0) tally.set(b.id, n)
+    }
+    let owner = [...tally.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
+    if (owner === undefined) {
+      // A folder the map has never seen: a new block, to be named by a re-map.
+      const leaf = dir === '' ? 'root' : dir.slice(dir.lastIndexOf('/') + 1)
+      owner = `new-${(dir === '' ? 'root' : dir).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
+      if (!blocks.some(b => b.id === owner)) {
+        blocks.push({
+          id: owner,
+          name: leaf[0]?.toUpperCase() + leaf.slice(1).replace(/[-_.]+/g, ' '),
+          parent: null,
+          summary: `New files under ${dir === '' ? 'the project root' : `${dir}/`}, added since the map was made. Re-map to have Claude name and place them.`,
+          files: [],
+          isNew: true,
+        })
+      }
+    }
+    blocks = blocks.map(b =>
+      b.id === owner
+        ? {
+            ...b,
+            files: [...b.files, file],
+            changed: [...new Set([...(b.changed ?? []), file])].slice(-CHANGED_KEPT),
+          }
+        : b,
+    )
+  }
+  // A block that lost every file, and holds no other block, has nothing to show.
+  for (let pass = 0; pass < 4; pass++) {
+    const before = blocks.length
+    blocks = blocks.filter(b => b.files.length > 0 || blocks.some(k => k.parent === b.id))
+    if (blocks.length === before) break
+  }
+  const kept = new Set(blocks.map(b => b.id))
+  const next: FeatureMap = {
+    ...map,
+    blocks,
+    edges: map.edges.filter(e => kept.has(e.from) && kept.has(e.to)),
+    coverage: { total: now.size, assigned: now.size, unassigned: [] },
+  }
+  await update($, mapAtom, () => next)
+  await save($, MAP_FILE, next)
+}
+
+const isNewer = (latest: string, current: string) => {
+  const a = latest.split('.').map(n => Number.parseInt(n, 10) || 0)
+  const b = current.split('.').map(n => Number.parseInt(n, 10) || 0)
+  for (let i = 0; i < 3; i++) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0)
+  }
+
+  return false
+}
+
+// Asks GitHub, at most once a week, whether a newer version was released.
+// Offline, or with no repository named in the manifest, it says nothing.
+async function checkRelease($: EngineInterface): Promise<void> {
+  try {
+    const manifest = JSON.parse(
+      await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`),
+    ) as { version?: string; repository?: string }
+    const repo = /github\.com\/([^/]+\/[^/.]+)/.exec(manifest.repository ?? '')?.[1]
+    const current = manifest.version
+    if (!repo || !current) return
+    const checked = Number((await $.store.get('release-checked')) ?? 0)
+    const cached = await $.store.get('release-latest')
+    let latest = typeof cached === 'string' ? cached : ''
+    if (Date.now() - checked > RELEASE_CHECK_MS) {
+      const res = await $.http.fetch(
+        `https://raw.githubusercontent.com/${repo}/main/plugins/${$.plugin.name}/.claude-plugin/plugin.json`,
+      )
+      if (res.ok) {
+        latest = String((JSON.parse(res.text) as { version?: string }).version ?? '')
+        await $.store.set('release-latest', latest)
+      }
+      await $.store.set('release-checked', Date.now())
+    }
+    await update($, releaseAtom, () => (isNewer(latest, current) ? { current, latest } : null))
+  } catch {
+    // No connection, or nothing to compare: no notice.
+  }
+}
+
+// Ends one test, or with no block named every test and the line. A stopped
+// agent is refused any further tool, so it ends at its next step, and its
+// result is not recorded.
+async function stopTests($: EngineInterface, blockId?: string): Promise<void> {
+  const before = await read($, testsAtom)
+  const gone = before.running.filter(r => blockId === undefined || r.block === blockId)
+  await update($, testsAtom, t => ({
+    queue: blockId === undefined ? [] : t.queue.filter(q => q !== blockId),
+    running: t.running.filter(r => !gone.some(g => g.block === r.block)),
+    isPaused: blockId === undefined ? false : t.isPaused,
+    stopped: [...t.stopped, ...gone.map(g => g.agentId).filter(id => id !== '')].slice(-40),
+  }))
+  for (const run of gone) {
+    await clearActivity($, run.agentId)
+    await addLog($, run.block, {
+      at: new Date().toISOString(),
+      kind: 'note',
+      by: 'you',
+      text: 'Stopped the test before it finished',
+    })
+  }
+}
+
+// What a loop is doing now, for the strip above its feature.
+async function setActivity($: EngineInterface, who: string, block: string, text: string): Promise<void> {
+  await update($, activityAtom, all => ({ ...all, [who]: { block, text, at: Date.now() } }))
+}
+
+async function clearActivity($: EngineInterface, who: string): Promise<void> {
+  await update($, activityAtom, all => {
+    if (!(who in all)) return all
+    const { [who]: _gone, ...rest } = all
+
+    return rest
+  })
+}
+
+// Starts a test of one block now: its own agent, whatever else is running.
+async function startTest($: EngineInterface, blockId: string): Promise<void> {
+  const map = await read($, mapAtom)
+  if (!map || (await read($, testsAtom)).running.some(r => r.block === blockId)) return
+  // Claim the block before the agent exists, so two presses start one test.
+  await update($, testsAtom, t =>
+    t.running.some(r => r.block === blockId)
+      ? t
+      : {
+          ...t,
+          queue: t.queue.filter(q => q !== blockId),
+          running: [...t.running, { block: blockId, agentId: '', startedAt: Date.now(), isRecorded: false }],
+        },
+  )
+  const drop = () =>
+    update($, testsAtom, t => ({ ...t, running: t.running.filter(r => r.block !== blockId) }))
+  const idx = indexMap(map)
+  let guide = ''
+  try {
+    const path = `${await $.session.root()}/${TESTING_GUIDE}`
+    if (await $.fs.exists(path)) guide = await $.fs.read(path)
+  } catch {
+    // No project-wide testing note: the agent works it out.
+  }
+  const brief = testBrief(map, idx, blockId, guide)
+  const name = idx.byId.get(blockId)?.name ?? blockId
+  if (brief === null) {
+    await drop()
+
+    return
+  }
+  const description = `Test ${name} (CodeBlocks)`
+  let started: { agentId?: string; deny?: string }
+  try {
+    started = await $.agent.spawn({ prompt: brief, description })
+    // The answer may name no agent: find the one just started by its description.
+    if (started.deny === undefined && started.agentId === undefined) {
+      const taken = new Set((await read($, testsAtom)).running.map(r => r.agentId))
+      const all = await $.agent.list()
+      started = {
+        agentId: [...all].reverse().find(a => a.description === description && !taken.has(a.id))?.id,
+      }
+    }
+  } catch (err) {
+    started = { deny: err instanceof Error ? err.message : 'the agent could not be started' }
+  }
+  if (started.agentId === undefined) {
+    await drop()
+    await addLog($, blockId, {
+      at: new Date().toISOString(),
+      kind: 'note',
+      by: 'claude',
+      text: `The test could not start: ${started.deny ?? 'no agent was started'}`,
+    })
+
+    return
+  }
+  const agentId = started.agentId
+  // Stopped while it was starting: the agent is told to stop as soon as it acts.
+  if (!(await read($, testsAtom)).running.some(r => r.block === blockId)) {
+    await update($, testsAtom, t => ({ ...t, stopped: [...t.stopped, agentId].slice(-40) }))
+
+    return
+  }
+  await update($, testsAtom, t => ({
+    ...t,
+    running: t.running.map(r => (r.block === blockId ? { ...r, agentId } : r)),
+  }))
+  await setActivity($, agentId, blockId, 'starting…')
+  await addLog($, blockId, { at: new Date().toISOString(), kind: 'note', by: 'you', text: 'Started a test' })
+}
+
+// "Test all": puts blocks in line and starts as many as the line allows.
+async function queueTests($: EngineInterface, ids: string[]): Promise<void> {
+  await update($, testsAtom, t => {
+    const fresh = ids.filter(id => !t.queue.includes(id) && !t.running.some(r => r.block === id))
+
+    return fresh.length ? { ...t, queue: [...t.queue, ...fresh] } : t
+  })
+  await pumpTests($)
+}
+
+// Starts waiting tests while the line has room and is not paused.
+async function pumpTests($: EngineInterface): Promise<void> {
+  for (let guard = 0; guard < 50; guard++) {
+    const tests = await read($, testsAtom)
+    const next = tests.queue[0]
+    if (tests.isPaused || next === undefined || tests.running.length >= MAX_FROM_LINE) return
+    await update($, testsAtom, t => ({ ...t, queue: t.queue.filter(q => q !== next) }))
+    await startTest($, next)
+  }
+}
+
+// A tool call about to run, as a line for the strip: which feature, doing what.
+async function showWork(
+  $: EngineInterface,
+  who: string,
+  tool: string,
+  args: Record<string, unknown>,
+): Promise<void> {
+  const map = await read($, mapAtom)
+  if (!map) return
+  const tests = await read($, testsAtom)
+  const mine = (await read($, activityAtom))[who]
+  const path = args.file_path ?? args.notebook_path
+  const file = typeof path === 'string' ? await projectFile($, path) : null
+  const short = (text: string) => (text.length > 48 ? `…${text.slice(-47)}` : text)
+  if (file !== null && !file.startsWith('.codeblocks/')) {
+    const owner = ownerOf(map, file)
+    if (owner === undefined) return
+    const verb = EDIT_TOOLS.has(tool) ? 'editing' : 'reading'
+    // A test agent stays on the feature it tests, whatever file it opens.
+    const block = runOf(tests, who)?.block ?? owner
+
+    return setActivity($, who, block, `${verb} ${short(file)}`)
+  }
+  // A command or a search has no file: it belongs to the feature in hand.
+  const block = runOf(tests, who)?.block ?? mine?.block
+  if (block === undefined) return
+  if (tool === 'Bash' && typeof args.command === 'string') {
+    return setActivity($, who, block, `running ${args.command.replace(/\s+/g, ' ').slice(0, 48)}`)
+  }
+  if (tool === 'Grep' || tool === 'Glob') return setActivity($, who, block, 'searching')
+}
+
 // One pass over the project: scan, group, save, show. Started unawaited from
 // a press or a command, so it outlives the hook that began it.
 async function runMapping($: EngineInterface, byFolders = false): Promise<void> {
@@ -388,7 +742,9 @@ async function runMapping($: EngineInterface, byFolders = false): Promise<void> 
       blocks: fresh.blocks.map(b => {
         const old = before.get(b.id)
 
-        return old?.status ? { ...b, status: old.status, statusNote: old.statusNote } : b
+        if (!old) return before.size > 0 ? { ...b, isNew: true } : b
+
+        return old.status ? { ...b, status: old.status, statusNote: old.statusNote } : b
       }),
     }
     await save($, MAP_FILE, map)
@@ -453,12 +809,39 @@ export const register: Register = on => {
     const notes = await loadNotes($, map)
     await update($, notesAtom, () => notes)
     await update($, briefedAtom, () => [])
+    await clearActivity($, MAIN_LOOP)
     if (map) void $.ui.open({ id: PANE, title: TITLE })
+    // Files added or removed while no session was open show up now.
+    void syncFiles($, true).catch(() => undefined)
+    void checkRelease($)
 
     // Keep the pane in step with the files: Claude, or you, may edit them.
     let seen = ''
     await $.clock.every(WATCH_MS, async () => {
       try {
+        // Drop what has gone quiet, so no strip is left spinning for good.
+        const now = Date.now()
+        const quiet = Object.entries(await read($, activityAtom))
+          .filter(([, a]) => now - a.at > ACTIVITY_STALE_MS)
+          .map(([who]) => who)
+        const tests = await read($, testsAtom)
+        for (const who of quiet) {
+          if (runOf(tests, who) === undefined) await clearActivity($, who)
+        }
+        for (const gone of tests.running.filter(r => now - r.startedAt > TEST_STALE_MS)) {
+          await update($, testsAtom, t => ({
+            ...t,
+            running: t.running.filter(r => r.block !== gone.block),
+          }))
+          await clearActivity($, gone.agentId)
+          await addLog($, gone.block, {
+            at: new Date().toISOString(),
+            kind: 'note',
+            by: 'claude',
+            text: 'The test never reported back and was given up on.',
+          })
+          await pumpTests($)
+        }
         const path = `${await $.session.root()}/${MAP_FILE}`
         if (!(await $.fs.exists(path))) return
         const stat = await $.fs.stat(path)
@@ -483,6 +866,38 @@ export const register: Register = on => {
     const saved = await loadMap($)
     if (saved) await update($, mapAtom, () => saved)
     await $.ui.open({ id: PANE, title: TITLE })
+    await syncFiles($, true).catch(() => undefined)
+    const testArg = /^test\b\s*(.*)$/i.exec(e.args.trim())
+    if (testArg) {
+      const want = (testArg[1] ?? '').trim()
+      const map = saved ?? (await read($, mapAtom))
+      if (!map) return { text: 'No feature map yet. Run /codeblocks map first.', isTextDisplayOnly: true }
+      const idx = indexMap(map)
+      const q = want.toLowerCase()
+      const targets =
+        want === '' || q === 'all'
+          ? (idx.children.get(null) ?? []).filter(id => statusOf(idx, idx.subtree(id)) === 'untested')
+          : [
+              (
+                map.blocks.find(b => b.id === want) ??
+                map.blocks.find(b => b.name.toLowerCase() === q) ??
+                map.blocks.find(b => b.id.includes(q) || b.name.toLowerCase().includes(q))
+              )?.id,
+            ].filter((id): id is string => id !== undefined)
+      if (targets.length === 0) {
+        return {
+          text: want === '' || q === 'all' ? 'Nothing needs testing.' : `No feature matches "${want}".`,
+          isTextDisplayOnly: true,
+        }
+      }
+      if (targets.length === 1) void startTest($, targets[0] as string)
+      else void queueTests($, targets)
+
+      return {
+        text: `Testing ${targets.map(id => idx.byId.get(id)?.name ?? id).join(', ')}, each with its own agent. Progress shows in the CodeBlocks pane.`,
+        isTextDisplayOnly: true,
+      }
+    }
     const focusArg = /^focus\b\s*(.*)$/i.exec(e.args.trim())
     if (focusArg) {
       const want = (focusArg[1] ?? '').trim()
@@ -556,6 +971,13 @@ export const register: Register = on => {
   // While a block is focused, an edit to an unrelated block's file is put to
   // the person. This only ever tightens: a deny from anyone else stands.
   on('tool.check', async ($, e, next) => {
+    // A test the person stopped runs nothing more.
+    if (e.agentId !== undefined && (await read($, testsAtom)).stopped.includes(e.agentId)) {
+      return {
+        decision: 'deny' as const,
+        reason: 'The user stopped this test. Run nothing else and end now with one line.',
+      }
+    }
     const verdict = await next(e)
     if (!EDIT_TOOLS.has(e.tool) || verdict.decision === 'deny') return verdict
     const focus = await read($, focusAtom)
@@ -578,25 +1000,73 @@ export const register: Register = on => {
 
   // Every edit Claude makes lands in the log of the block that owns the file.
   on('tool.call', async ($, e, next) => {
+    const args = e as unknown as Record<string, unknown>
+    const who = typeof args.agentId === 'string' ? args.agentId : MAIN_LOOP
+    const path = args.file_path ?? args.notebook_path
+    // Show what is being cooked while the call runs, not after it.
+    await showWork($, who, e.tool, args).catch(() => undefined)
     const ran = await next(e)
     if (!ARRIVAL_TOOLS.has(e.tool) || ran.deny !== undefined || ran.isError === true) return ran
-    const args = e as unknown as Record<string, unknown>
-    const path = args.file_path ?? args.notebook_path
     if (typeof path !== 'string') return ran
-    if (EDIT_TOOLS.has(e.tool)) void noteEdit($, path).catch(() => undefined)
+    if (EDIT_TOOLS.has(e.tool)) void noteEdit($, path, who).catch(() => undefined)
     // The first file Claude opens in a feature brings that feature's notes.
-    const who = typeof args.agentId === 'string' ? args.agentId : MAIN_LOOP
     const handed = await arrive($, path, who).catch(() => null)
 
     return handed ? { ...ran, context: [...(ran.context ?? []), handed] } : ran
   })
 
 
+  // A turn is over: that loop is no longer cooking anything.
+  on('turn.complete', async ($, e, next) => {
+    await clearActivity($, e.agentId ?? MAIN_LOOP).catch(() => undefined)
+    // Whatever the turn created or deleted is on the map before you look.
+    if (e.agentId === undefined) void syncFiles($).catch(() => undefined)
+
+    return next(e)
+  })
+
+  // A test agent finished. Its result is on the map already (or it left
+  // none); the report itself stays out of the conversation.
+  on('agent.report', async ($, e, next) => {
+    const tests = await read($, testsAtom)
+    if (tests.stopped.includes(e.agentId)) {
+      await update($, testsAtom, t => ({ ...t, stopped: t.stopped.filter(id => id !== e.agentId) }))
+
+      return { consumed: 'This CodeBlocks test was stopped by the user.' }
+    }
+    const done = runOf(tests, e.agentId)
+    if (!done) return next(e)
+    await update($, testsAtom, t => ({
+      ...t,
+      running: t.running.filter(r => r.agentId !== e.agentId),
+    }))
+    await clearActivity($, e.agentId)
+    if (!done.isRecorded) {
+      await addLog($, done.block, {
+        at: new Date().toISOString(),
+        kind: 'note',
+        by: 'claude',
+        text: `The test ended without a result (${e.status})${e.text.trim() ? `: ${e.text.trim().replace(/\s+/g, ' ').slice(0, 220)}` : '.'}`,
+      })
+    }
+    // The next test starts from a timer, once this hook has returned: an agent
+    // started while a report is being handled would count as nested under it.
+    await $.clock.after(NEXT_TEST_MS, () => pumpTests($).catch(() => undefined))
+
+    return { consumed: 'CodeBlocks shows this test result in its pane.' }
+  }).catch(($, e, next) => next(e))
+
   on('tool.run', { tool: 'mcp__codeblocks-pane__update_blocks' }, async ($, e) => {
     const map = await read($, mapAtom)
     if (!map) return { result: 'No CodeBlocks map for this project yet. Ask the user to run /codeblocks map.' }
     const updates = (e as unknown as { updates?: unknown }).updates
     if (!Array.isArray(updates)) return { result: 'Give "updates": a list of { block, status?, note }.' }
+    const caller = (e as unknown as { agentId?: unknown }).agentId
+    const line = await read($, testsAtom)
+    if (typeof caller === 'string' && line.stopped.includes(caller)) {
+      return { result: 'This test was stopped by the user. Nothing was recorded.' }
+    }
+    const isTester = runOf(line, caller) !== undefined
     const lines: string[] = []
     for (const raw of updates as Record<string, unknown>[]) {
       const want = typeof raw.block === 'string' ? raw.block.trim() : ''
@@ -616,7 +1086,18 @@ export const register: Register = on => {
         lines.push(`${block.name}: saved to its notes.`)
       }
       if (isStatus(raw.status)) {
+        // A test agent's verdict: the line knows the test left a result.
+        await update($, testsAtom, t =>
+          runOf(t, caller)
+            ? {
+                ...t,
+                running: t.running.map(r => (r.agentId === caller ? { ...r, isRecorded: true } : r)),
+              }
+            : t,
+        )
         await setStatus($, block.id, raw.status, 'claude', note || undefined)
+        // A test checks the block as it stands: nothing is "changed since" any more.
+        if (isTester) await markSeen($, block.id)
         lines.push(`${block.name}: marked ${STATUS_WORD[raw.status]}.`)
       } else if (note !== '') {
         await addLog($, block.id, { at: new Date().toISOString(), kind: 'note', by: 'claude', text: note })
@@ -635,6 +1116,9 @@ export const register: Register = on => {
     const log = await read($, logAtom)
     const savedFocus = await read($, focusAtom)
     const notes = await read($, notesAtom)
+    const activity = await read($, activityAtom)
+    const tests = await read($, testsAtom)
+    const release = await read($, releaseAtom)
 
     const status = isBusy(job) ? (
       <Progress label={job.note} />
@@ -682,6 +1166,68 @@ export const register: Register = on => {
     const focus = savedFocus !== null && idx.byId.has(savedFocus) ? savedFocus : null
     const focusPath = focus !== null ? idx.ancestors(focus) : []
 
+    // What is being cooked right now, and where.
+    const nameOf = (id: string) => idx.byId.get(id)?.name ?? id
+    const isWithin = (blockId: string, featureId: string) => idx.ancestors(blockId).includes(featureId)
+    const runs = tests.running
+    const doing = (run: TestRun) => activity[run.agentId]?.text ?? 'starting…'
+    const working = Object.entries(activity)
+      .filter(([who, a]) => runOf(tests, who) === undefined && idx.byId.has(a.block))
+      .map(([, a]) => a)
+    const overlaps = (a: string, b: string) => isWithin(a, b) || isWithin(b, a)
+    const isLinedUp = (id: string) =>
+      tests.queue.some(q => overlaps(q, id)) || runs.some(r => overlaps(r.block, id))
+    // What has changed in a block and everything inside it.
+    const changedIn = (id: string) =>
+      idx.subtree(id).flatMap(x => idx.byId.get(x)?.changed ?? [])
+    const isNewHere = (id: string) => idx.subtree(id).some(x => idx.byId.get(x)?.isNew === true)
+    // The slot to the right of a feature's button: its test in flight (with a
+    // way to stop it), Claude at work, its place in line, or the button that
+    // starts a test.
+    const live = (feature: MapNode) => {
+      const run = runs.find(r => isWithin(r.block, feature.id))
+      if (run) {
+        return (
+          <Box flexDirection="column" gap="sm">
+            <Progress label="Testing" />
+            <Text dimColor size="caption">{doing(run)}</Text>
+            <Box flexDirection="row">
+              <Button key={`stop:${feature.id}`} onPress={() => stopTests($, run.block)}>
+                Stop
+              </Button>
+            </Box>
+          </Box>
+        )
+      }
+      const place = tests.queue.findIndex(q => isWithin(q, feature.id))
+      if (place >= 0) {
+        return (
+          <Text dimColor size="caption">
+            {tests.isPaused ? 'Paused' : 'Waiting to be tested'} · {place + 1} in line
+          </Text>
+        )
+      }
+      const here = working.find(a => isWithin(a.block, feature.id))
+      const test =
+        feature.status === 'untested' ? (
+          <Box flexDirection="row">
+            <Button key={`test:${feature.id}`} onPress={() => void startTest($, feature.id)}>
+              Test this feature
+            </Button>
+          </Box>
+        ) : null
+      if (!here) return test
+
+      // Claude is in this feature now: say so, and keep the Test button in reach.
+      return (
+        <Box flexDirection="column" gap="sm">
+          <Progress label="Claude is working here" />
+          <Text dimColor size="caption">{here.text}</Text>
+          {test}
+        </Box>
+      )
+    }
+
     // Connections in plain words: what each block relies on, and what a
     // change to it affects. Both come from real imports.
     const ties = new Map(level.nodes.map(n => [n.id, connectionsOf(map, idx, n.id)]))
@@ -698,6 +1244,8 @@ export const register: Register = on => {
       return go({ view: path.length >= 3 ? (path[path.length - 3] as string) : null, selected: id })
     }
 
+    const changedCount = features.filter(f => changedIn(f.id).length > 0).length
+    const newCount = features.filter(f => isNewHere(f.id)).length
     const totalFiles =
       map.coverage?.total ?? map.blocks.reduce((sum, b) => sum + b.files.length, 0)
     const crumbs = [
@@ -740,6 +1288,15 @@ export const register: Register = on => {
               <Text color={STATUS_COLOR[node.status]}>●</Text> {STATUS_WORD[node.status]}
               <Text dimColor> · {plural(node.files, 'file')}</Text>
             </Text>
+            {isNewHere(node.id) || changedIn(node.id).length > 0 ? (
+              <Text size="caption" weight="semibold" color="warning">
+                {isNewHere(node.id) ? 'NEW' : ''}
+                {isNewHere(node.id) && changedIn(node.id).length > 0 ? ' · ' : ''}
+                {changedIn(node.id).length > 0
+                  ? `changed · ${plural(changedIn(node.id).length, 'file')}`
+                  : ''}
+              </Text>
+            ) : null}
             {reliesOn(node.id).length + affects(node.id).length > 0 ? (
               <Text dimColor size="caption">
                 relies on {reliesOn(node.id).length} · affects {affects(node.id).length}
@@ -803,12 +1360,17 @@ export const register: Register = on => {
             </Box>
           </Box>
           <Box flexDirection="column" gap="sm">
-            <Box flexDirection="row">
+            <Box flexDirection="row" flexWrap="wrap" gap="sm">
               {block.id === focus ? (
                 <Button key="unfocus" onPress={() => setFocus($, null)}>Release Claude</Button>
               ) : (
                 <Button key="focus" variant="primary" onPress={() => setFocus($, block.id)}>
                   Focus Claude here
+                </Button>
+              )}
+              {!isLinedUp(block.id) && (
+                <Button key="test-picked" onPress={() => void startTest($, block.id)}>
+                  {picked.status === 'untested' ? 'Test this' : 'Test again'}
                 </Button>
               )}
             </Box>
@@ -835,6 +1397,22 @@ export const register: Register = on => {
               ))}
             </Box>
           </Box>
+          {(isNewHere(block.id) || changedIn(block.id).length > 0) && (
+            <Box flexDirection="column" gap="sm">
+              <Text size="caption" weight="semibold" color="warning">
+                {isNewHere(block.id) ? 'NEW SINCE YOU LAST LOOKED' : 'CHANGED SINCE YOU LAST LOOKED'}
+              </Text>
+              {changedIn(block.id).slice(0, 12).map(file => (
+                <Text mono size="footnote" wrap="truncate-start">{file}</Text>
+              ))}
+              {changedIn(block.id).length > 12 && (
+                <Text dimColor size="caption">and {changedIn(block.id).length - 12} more</Text>
+              )}
+              <Box flexDirection="row">
+                <Button key="seen" onPress={() => markSeen($, block.id)}>Mark as seen</Button>
+              </Box>
+            </Box>
+          )}
           <Box flexDirection="column" gap="sm">
             <Text dimColor size="caption" weight="semibold">NOTES</Text>
             {(notes[block.id] ?? '').trim() === '' ? (
@@ -951,6 +1529,81 @@ export const register: Register = on => {
             </Button>
           </Box>
         )}
+        {release !== null && (
+          <Box flexDirection="column" gap="sm">
+            <Text>
+              <Text weight="semibold">Version {release.latest} is out.</Text> You have{' '}
+              {release.current}.
+            </Text>
+            <Box flexDirection="row">
+              <Button
+                key="copy-update"
+                onPress={async () => {
+                  await $.ui.copy({ text: UPDATE_COMMAND })
+                  $.ui.toast('Copied. Run it in a terminal, then restart Claude Code.')
+                }}
+              >
+                Copy the update command
+              </Button>
+            </Box>
+          </Box>
+        )}
+        {(newCount > 0 || changedCount > 0) && (
+          <Text size="caption" color="warning">
+            Since you last looked: {plural(changedCount, 'feature')} changed
+            {newCount > 0 ? ` · ${newCount} new` : ''}
+          </Text>
+        )}
+        {(runs.length > 0 || working.length > 0 || tests.queue.length > 0) && (
+          <Box flexDirection="column" gap="sm">
+            <Text dimColor size="caption" weight="semibold">NOW</Text>
+            {runs.map(run => (
+              <Progress label={`Testing ${nameOf(run.block)} · ${doing(run)}`} />
+            ))}
+            {working.map(a => (
+              <Progress label={`Claude is working on ${nameOf(a.block)} · ${a.text}`} />
+            ))}
+            {(runs.length > 0 || tests.queue.length > 0) && (
+              <Box flexDirection="column" gap="sm">
+                {(tests.queue.length > 0 || tests.isPaused) && (
+                  <Text dimColor size="caption">
+                    {tests.isPaused ? 'Paused · ' : ''}
+                    {plural(tests.queue.length, 'feature')} waiting to be tested
+                  </Text>
+                )}
+                <Box flexDirection="row" flexWrap="wrap" gap="sm">
+                  {tests.isPaused ? (
+                    <Button
+                      key="tests-continue"
+                      variant="primary"
+                      onPress={async () => {
+                        await update($, testsAtom, t => ({ ...t, isPaused: false }))
+                        await pumpTests($)
+                      }}
+                    >
+                      Continue
+                    </Button>
+                  ) : tests.queue.length > 0 ? (
+                    <Button
+                      key="tests-pause"
+                      onPress={() => update($, testsAtom, t => ({ ...t, isPaused: true }))}
+                    >
+                      Pause
+                    </Button>
+                  ) : null}
+                  <Button key="tests-stop" onPress={() => stopTests($)}>
+                    {runs.length + tests.queue.length > 1 ? 'Stop all' : 'Stop'}
+                  </Button>
+                </Box>
+                {tests.queue.length > 0 && (
+                  <Text dimColor size="caption">
+                    Pause lets the tests in flight finish and starts none from the line.
+                  </Text>
+                )}
+              </Box>
+            )}
+          </Box>
+        )}
         {focus !== null && (
           <Box flexDirection="row" alignItems="center" gap="sm">
             <Text>
@@ -993,13 +1646,24 @@ export const register: Register = on => {
         )}
         {STATUSES.map(group => {
           const inGroup = features.filter(f => f.status === group)
+          const testable = group === 'untested' ? inGroup.filter(f => !isLinedUp(f.id)) : []
 
           return (
             <Box flexDirection="column" gap="md">
-              <Text weight="semibold">
-                <Text color={STATUS_COLOR[group]}>●</Text> {GROUP_TITLE[group]}{' '}
-                <Text dimColor>· {plural(inGroup.length, 'feature')}</Text>
-              </Text>
+              <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+                <Text weight="semibold">
+                  <Text color={STATUS_COLOR[group]}>●</Text> {GROUP_TITLE[group]}{' '}
+                  <Text dimColor>· {plural(inGroup.length, 'feature')}</Text>
+                </Text>
+                {testable.length > 1 && (
+                  <Button
+                    key="test-all"
+                    onPress={() => void queueTests($, testable.map(f => f.id))}
+                  >
+                    Test all
+                  </Button>
+                )}
+              </Box>
               {inGroup.length === 0 && (
                 <Text dimColor size="caption">Nothing here.</Text>
               )}
@@ -1011,7 +1675,10 @@ export const register: Register = on => {
 
                 return (
                   <Box flexDirection="column" gap="sm">
-                    {card(feature)}
+                    <Box flexDirection="row" flexWrap="wrap" alignItems="center" gap="lg">
+                      {card(feature)}
+                      {live(feature)}
+                    </Box>
                     {parts.length > 0 && (
                       <Box flexDirection="row" flexWrap="wrap" gap="sm" paddingLeft="lg">
                         {parts.map(card)}

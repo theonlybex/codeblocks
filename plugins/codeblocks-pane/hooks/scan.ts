@@ -231,6 +231,11 @@ export function analyze(
   }
 }
 
+// Every source file of the project, as the map would list it.
+export async function listSourceFiles($: EngineInterface, root: string): Promise<string[]> {
+  return (await listFiles($, root)).filter(isSource).sort()
+}
+
 export async function scanProject(
   $: EngineInterface,
   root: string,

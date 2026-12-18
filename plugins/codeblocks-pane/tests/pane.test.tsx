@@ -430,3 +430,309 @@ test('notes: handed over the first time Claude opens a file of a feature, parent
   expect(await ui.find({ type: 'Text', text: /Claude: Added to the notes: Totals are kept in cents/ })).toBeDefined()
   await ui.unmount()
 })
+
+test('testing: each press starts its own agent, shown live beside the feature, moving it to green or leaving a reason', async ($, on) => {
+  const TWO: FeatureMap = {
+    project: 'shop',
+    blocks: [
+      { id: 'cart', name: 'Cart', parent: null, summary: 'The basket.', files: ['src/cart/store.ts'] },
+      { id: 'mail', name: 'Mail', parent: null, files: ['src/mail/send.ts'] },
+      { id: 'core', name: 'Core', parent: null, files: ['src/lib/db.ts'], status: 'working' },
+    ],
+    edges: [],
+  }
+  const files = new Map<string, string>([
+    ['/work/shop/.codeblocks/map.json', JSON.stringify(TWO)],
+    ['/work/shop/.codeblocks/notes/testing.md', 'Run `npm test`.'],
+  ])
+  const briefs: string[] = []
+  const started: string[] = []
+  mock.clock(on)
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: 1, isLink: false } }))
+  on('command.register', () => ({ value: { command: 'codeblocks' } }))
+  on('tool.register', () => ({ value: { tool: 'mcp__codeblocks-pane__update_blocks' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.root', () => ({ value: '/work/shop' }))
+  on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
+  on('fs.read', (_, e) => {
+    const text = files.get(e.path)
+    if (text === undefined) throw new Error('missing')
+
+    return { value: text }
+  })
+  on('fs.write', (_, e) => { files.set(e.path, e.text); return { value: undefined } })
+  on('tool.call', () => ({ result: {} }))
+  on('turn.complete', () => ({ text: '' }))
+  on('agent.report', (_, e) => ({ text: e.text }))
+  on('agent.spawn', (_, e) => {
+    briefs.push(e.prompt)
+    started.push(e.description)
+
+    return { model: 'test-model' }
+  })
+  // The start names no agent here, so the plugin finds it in the list by its description.
+  on('agent.list', () => ({
+    value: started.map((description, i) => ({
+      id: `agent-${i + 1}`,
+      description,
+      type: 'general-purpose',
+      status: 'running',
+    })) as never,
+  }))
+
+  await $.session.start({ cwd: '/work/shop', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // A strip with no end in sight is drawn as its label and "Running…".
+  const labels = async () => [
+    ...new Set(
+      (await ui.findAll({ type: 'Text' }))
+        .map(t => t.text)
+        .filter(t => t.endsWith(' Running…'))
+        .map(t => t.replace(/ Running…$/, '')),
+    ),
+  ]
+  const report = (agentId: string, text: string) =>
+    $.agent.report({ agentId, subagentType: 'general-purpose', provider: { plugin: 'engine', tier: 'core' } as never, status: 'completed', text })
+
+  // Each feature that needs testing has its own Test button; a tested one has none beside it.
+  expect(await ui.find({ key: 'test:cart' })).toBeDefined()
+  expect(await ui.find({ key: 'test:mail' })).toBeDefined()
+  expect(await ui.find({ key: 'test:core' })).toBeUndefined()
+
+  // One press: one agent, briefed with the feature, its files, the project's testing note and the rules.
+  await ui.press({ key: 'test:cart' })
+  expect(briefs.length).toBe(1)
+  expect(briefs[0]).toContain('The feature is "Cart" (`cart`)')
+  expect(briefs[0]).toContain('src/cart/store.ts')
+  expect(briefs[0]).toContain('Run `npm test`.')
+  expect(briefs[0]).toContain('"working" only when you ran something and saw it pass')
+  expect(await labels()).toContain('Testing Cart · starting…')
+  // Where the Test button was, there is now a way to stop this one test.
+  expect(await ui.find({ key: 'test:cart' })).toBeUndefined()
+  expect(await ui.find({ key: 'stop:cart' })).toBeDefined()
+
+  // A second press does not wait for the first: both are tested at once.
+  expect(await ui.find({ key: 'test:mail' })).toBeDefined()
+  await ui.press({ key: 'test:mail' })
+  expect(briefs.length).toBe(2)
+  expect(briefs[1]).toContain('The feature is "Mail" (`mail`)')
+  expect(await labels()).toContain('Testing Cart · starting…')
+  expect(await labels()).toContain('Testing Mail · starting…')
+
+  // What each agent does shows on its own feature while it happens.
+  await $.tool.call({ tool: 'Bash', command: 'npm test -- cart', agentId: 'agent-1' })
+  expect(await labels()).toContain('Testing Cart · running npm test -- cart')
+  expect(await labels()).toContain('Testing Mail · starting…')
+
+  // The first records a pass: Cart turns green while Mail is still being tested.
+  await $.tool.run({
+    tool: 'mcp__codeblocks-pane__update_blocks',
+    tool_use_id: 'toolu_3',
+    agentId: 'agent-1',
+    updates: [{ block: 'cart', status: 'working', note: 'npm test -- cart: 4 passed', learned: 'Test with `npm test -- cart`.' }],
+  })
+  const reply = await report('agent-1', 'Recorded cart as working.')
+  expect(reply.consumed).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Working · 2 features/ })).toBeDefined()
+  expect(await labels()).toContain('Testing Mail · starting…')
+  expect((await labels()).some(l => l.startsWith('Testing Cart'))).toBe(false)
+
+  // An agent that leaves no result does not change the colour: the log says why.
+  await report('agent-2', 'I found no way to run it.')
+  expect(await labels()).toEqual([])
+  expect(await ui.find({ type: 'Text', text: /Needs testing · 1 feature/ })).toBeDefined()
+  await ui.press({ key: 'block:mail' })
+  expect(await ui.find({ type: 'Text', text: /The test ended without a result \(completed\): I found no way to run it/ })).toBeDefined()
+
+  // Someone else's agent report is left alone.
+  expect((await report('agent-99', 'unrelated')).text).toBe('unrelated')
+
+  // Claude working in a feature shows beside it, until the turn ends.
+  await $.tool.call({ tool: 'Read', file_path: '/work/shop/src/lib/db.ts' })
+  expect(await labels()).toContain('Claude is working on Core · reading src/lib/db.ts')
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  expect(await labels()).toEqual([])
+
+  // Green expires: an edit to a tested feature sends it back to yellow.
+  await $.tool.call({ tool: 'Edit', file_path: '/work/shop/src/cart/store.ts', old_string: 'a', new_string: 'b' })
+  expect(await ui.find({ type: 'Text', text: /Working · 1 feature/ })).toBeDefined()
+  await ui.press({ key: 'block:cart' })
+  expect(await ui.find({ type: 'Text', text: /changed since it was tested \(src\/cart\/store\.ts\)/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('test all starts a few at once and keeps the rest in line, which Pause holds and Stop all ends', async ($, on) => {
+  const SIX: FeatureMap = {
+    project: 'big',
+    blocks: Array.from({ length: 6 }, (_, i) => ({ id: `f${i}`, name: `Feature ${i}`, parent: null, files: [`f${i}/a.ts`] })),
+    edges: [],
+  }
+  const files = new Map<string, string>([['/work/big/.codeblocks/map.json', JSON.stringify(SIX)]])
+  const started: string[] = []
+  const clock = mock.clock(on)
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: 1, isLink: false } }))
+  on('command.register', () => ({ value: { command: 'codeblocks' } }))
+  on('tool.register', () => ({ value: { tool: 'mcp__codeblocks-pane__update_blocks' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.root', () => ({ value: '/work/big' }))
+  on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
+  on('fs.read', (_, e) => {
+    const text = files.get(e.path)
+    if (text === undefined) throw new Error('missing')
+
+    return { value: text }
+  })
+  on('fs.write', (_, e) => { files.set(e.path, e.text); return { value: undefined } })
+  on('tool.check', () => ({ decision: 'allow' as const }))
+  on('agent.report', (_, e) => ({ text: e.text }))
+  on('agent.spawn', (_, e) => { started.push(e.description); return { model: 'test-model' } })
+  on('agent.list', () => ({
+    value: started.map((description, i) => ({ id: `agent-${i + 1}`, description, type: 'general-purpose', status: 'running' })) as never,
+  }))
+
+  await $.session.start({ cwd: '/work/big', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const done = (agentId: string) =>
+    $.agent.report({ agentId, subagentType: 'general-purpose', provider: { plugin: 'engine', tier: 'core' } as never, status: 'completed', text: '' })
+
+  await ui.press({ key: 'test-all' })
+  expect(started.length).toBe(4)
+  expect(await ui.find({ type: 'Text', text: /^2 features waiting to be tested$/ })).toBeDefined()
+
+  // Paused: a finished test frees a place, and nothing takes it.
+  await ui.press({ key: 'tests-pause' })
+  await done('agent-1')
+  await clock.advance(300)
+  expect(started.length).toBe(4)
+  expect(await ui.find({ type: 'Text', text: /Paused · 2 features waiting/ })).toBeDefined()
+
+  // Continue: the line moves again.
+  await ui.press({ key: 'tests-continue' })
+  expect(started.length).toBe(5)
+
+  // Stop all: nothing is left running or waiting, and the stopped agents run nothing more.
+  await ui.press({ key: 'tests-stop' })
+  expect(await ui.find({ key: 'tests-stop' })).toBeUndefined()
+  expect((await $.tool.check({ tool: 'Bash', input: { command: 'npm test' }, agentId: 'agent-2' })).decision).toBe('deny')
+  await clock.advance(300)
+  expect(started.length).toBe(5)
+  await ui.unmount()
+})
+
+test('keeping up: edits and new files show as changed or new, tests can be paused and stopped, and a release is announced', async ($, on) => {
+  const TWO: FeatureMap = {
+    project: 'shop',
+    blocks: [
+      { id: 'cart', name: 'Cart', parent: null, summary: 'The basket.', files: ['src/cart/store.ts'] },
+      { id: 'mail', name: 'Mail', parent: null, files: ['src/mail/send.ts'] },
+      { id: 'core', name: 'Core', parent: null, files: ['src/lib/db.ts'], status: 'working' },
+    ],
+    edges: [{ from: 'cart', to: 'core', weight: 1 }, { from: 'mail', to: 'core', weight: 1 }],
+  }
+  const files = new Map<string, string>([['/work/shop/.codeblocks/map.json', JSON.stringify(TWO)]])
+  let listing = ['src/cart/store.ts', 'src/mail/send.ts', 'src/lib/db.ts']
+  let spawned = 0
+  mock.clock(on)
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: 1, isLink: false } }))
+  on('command.register', () => ({ value: { command: 'codeblocks' } }))
+  on('command.run', () => ({ text: '' }))
+  on('tool.register', () => ({ value: { tool: 'mcp__codeblocks-pane__update_blocks' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.copy', () => ({ value: { isCopied: true } as never }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.root', () => ({ value: '/work/shop' }))
+  on('process.run', () => ({
+    value: { exitCode: 0, stdout: listing.join('\n'), stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+  }))
+  on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
+  on('fs.read', (_, e) => {
+    // The plugin reads its own manifest to know which version it is.
+    if (e.path.endsWith('/.claude-plugin/plugin.json')) {
+      return { value: JSON.stringify({ version: '0.3.0', repository: 'https://github.com/someone/codeblocks' }) }
+    }
+    const text = files.get(e.path)
+    if (text === undefined) throw new Error('missing')
+
+    return { value: text }
+  })
+  on('fs.write', (_, e) => { files.set(e.path, e.text); return { value: undefined } })
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined as never }))
+  on('http.fetch', () => ({
+    value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ version: '0.9.0' }) },
+  }))
+  on('tool.call', () => ({ result: {} }))
+  on('tool.check', () => ({ decision: 'allow' as const }))
+  on('turn.complete', () => ({ text: '' }))
+  on('agent.report', (_, e) => ({ text: e.text }))
+  on('agent.spawn', () => { spawned++; return { model: 'test-model' } })
+  on('agent.list', () => ({
+    value: Array.from({ length: spawned }, (_, i) => ({
+      id: `agent-${i + 1}`,
+      description: `Test ${i === 0 ? 'Cart' : 'Mail'} (CodeBlocks)`,
+      type: 'general-purpose',
+      status: 'running',
+    })) as never,
+  }))
+
+  await $.session.start({ cwd: '/work/shop', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const refresh = () => $.command.run({ command: 'codeblocks', args: '', origin: { kind: 'composer' } } as never)
+  const saved = () => JSON.parse(files.get('/work/shop/.codeblocks/map.json') ?? '{}') as FeatureMap
+
+  // A newer version on GitHub is announced, with the command to get it.
+  expect(await ui.find({ type: 'Text', text: /Version 0\.9\.0 is out/ })).toBeDefined()
+  expect(await ui.find({ key: 'copy-update' })).toBeDefined()
+
+  // An edit by Claude marks the feature as changed, on its button and at the top.
+  await $.tool.call({ tool: 'Edit', file_path: '/work/shop/src/cart/store.ts', old_string: 'a', new_string: 'b' })
+  expect(await ui.find({ type: 'Text', text: /^changed · 1 file$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Since you last looked: 1 feature changed/ })).toBeDefined()
+
+  // A file in a folder the map knows joins that feature; a new folder is a new feature.
+  listing = [...listing, 'src/cart/coupon.ts', 'src/payments/charge.ts']
+  await refresh()
+  expect(saved().blocks.find(b => b.id === 'cart')?.files).toEqual(['src/cart/store.ts', 'src/cart/coupon.ts'])
+  const fresh = saved().blocks.find(b => b.id === 'new-src-payments')
+  expect(fresh?.name).toBe('Payments')
+  expect(fresh?.isNew).toBe(true)
+  expect(await ui.find({ key: 'block:new-src-payments' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /2 features changed · 1 new/ })).toBeDefined()
+
+  // A file that is gone leaves the map, and a feature with nothing left goes with it.
+  listing = listing.filter(f => f !== 'src/mail/send.ts')
+  await refresh()
+  expect(saved().blocks.some(b => b.id === 'mail')).toBe(false)
+  expect(saved().edges.map(e => `${e.from}>${e.to}`)).toEqual(['cart>core'])
+
+  // "Mark as seen" clears the tag.
+  await ui.press({ key: 'block:cart' })
+  expect(await ui.find({ type: 'Text', text: /CHANGED SINCE YOU LAST LOOKED/ })).toBeDefined()
+  await ui.press({ key: 'seen' })
+  expect(saved().blocks.find(b => b.id === 'cart')?.changed).toBeUndefined()
+  await ui.press({ key: 'block:cart' })
+
+  // Stop ends one test: its tools are refused, its report dropped, nothing recorded.
+  await ui.press({ key: 'test:cart' })
+  expect(spawned).toBe(1)
+  await ui.press({ key: 'stop:cart' })
+  expect(await ui.find({ key: 'stop:cart' })).toBeUndefined()
+  expect(await ui.find({ key: 'test:cart' })).toBeDefined()
+  const refused = await $.tool.check({ tool: 'Bash', input: { command: 'npm test' }, agentId: 'agent-1' })
+  expect(refused.decision).toBe('deny')
+  const late = await $.tool.run({
+    tool: 'mcp__codeblocks-pane__update_blocks',
+    tool_use_id: 'toolu_9',
+    agentId: 'agent-1',
+    updates: [{ block: 'cart', status: 'working', note: 'too late' }],
+  })
+  expect(String(late.result)).toContain('stopped by the user')
+  expect(saved().blocks.find(b => b.id === 'cart')?.status).toBeUndefined()
+  const dropped = await $.agent.report({ agentId: 'agent-1', subagentType: 'general-purpose', provider: { plugin: 'engine', tier: 'core' } as never, status: 'stopped', text: '' })
+  expect(dropped.consumed).toBeDefined()
+  expect(spawned).toBe(1)
+  await ui.unmount()
+})

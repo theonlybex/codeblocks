@@ -15,8 +15,8 @@
         "/codeblocks focus <feature>",
         "update_blocks tool"
       ],
-      "status": "untested",
-      "statusNote": "9 tests pass on the app's engine. The buttons and the new focus control have not been tried in the live pane."
+      "status": "working",
+      "statusNote": "Ran `claude plugin test plugins/codeblocks-pane` with the desktop app's Claude 2.1.347: 11 pass, 0 fail (buttons, status marks, log, focus guard, notes hand-over, test queue, update_blocks). `claude plugin validate .` passed. The suite never runs the slash command, so a scratch copy with one added c"
     },
     {
       "id": "model",
@@ -27,7 +27,7 @@
         "plugins/codeblocks-pane/hooks/graph.ts"
       ],
       "status": "working",
-      "statusNote": "Index lines now end at a sentence or at a word with a mark, after a live test showed two cut mid-sentence. 10 of 10 tests pass."
+      "statusNote": "Added testBrief, the rules a test agent works under, with tests. 11 of 11 pass."
     },
     {
       "id": "mapping",
@@ -45,7 +45,7 @@
         "plugins/codeblocks-pane/hooks/scan.ts"
       ],
       "status": "working",
-      "statusNote": "Tests cover path aliases, relative imports and a full scan through stand-in files."
+      "statusNote": "Added listSourceFiles, used to compare the project's files with the map. Covered by the keeping-up test."
     },
     {
       "id": "mapping.grouping",
@@ -55,8 +55,8 @@
       "files": [
         "plugins/codeblocks-pane/hooks/mapping.ts"
       ],
-      "status": "untested",
-      "statusNote": "Folder grouping and the no-silent-fallback rule are tested. Grouping by the real Claude model has not run yet."
+      "status": "working",
+      "statusNote": "Ran `claude plugin test plugins/codeblocks-pane` with the desktop app's claude 2.1.347: 11 pass, 0 fail. Grouping covered by 'every file lands in one block, and edges come from imports', 'a large folder is split into its sub-folders', 'with no map, one press reads the project once and Claude groups "
     },
     {
       "id": "tests",
@@ -67,7 +67,7 @@
         "plugins/codeblocks-pane/tests/pane.test.tsx"
       ],
       "status": "working",
-      "statusNote": "10 of 10 pass, including notes arriving on first touch."
+      "statusNote": "13 of 13 pass, including parallel tests, the line cap, Pause and Stop."
     }
   ],
   "edges": [

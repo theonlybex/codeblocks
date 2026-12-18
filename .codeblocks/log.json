@@ -89,6 +89,60 @@
       "kind": "note",
       "by": "claude",
       "text": "Confirmed live: the feature index arrived with the first prompt of the main conversation after a reload, with whole lines and cut marks."
+    },
+    {
+      "at": "2026-12-18T05:39:25.116Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: $.agent.spawn may answer with no agentId (the test kit never gives one): the started agent is then found in $.agent.list() by its description. The next test is started from a $.clock.after timer, not "
+    },
+    {
+      "at": "2026-12-18T05:39:25.117Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added per-feature testing: Test this feature / Test all buttons, a background agent per test (one at a time), results recorded by the agent, a live strip above the feature being tested or worked on, a NOW strip at the top, and green expiring when a tested feature is edited. 11 tests pass; not yet ru"
+    },
+    {
+      "at": "2026-12-18T05:40:12.928Z",
+      "kind": "note",
+      "by": "you",
+      "text": "Started a test"
+    },
+    {
+      "at": "2026-12-18T05:40:59.886Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: Test with: cd to the project root, then \"$HOME/Library/Application Support/Claude/claude-code/2.1.347/868551ef31b5/claude.app/Contents/MacOS/claude\" plugin test plugins/codeblocks-pane (about 0.3s, 11"
+    },
+    {
+      "at": "2026-12-18T05:40:59.891Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: Ran `claude plugin test plugins/codeblocks-pane` with the desktop app's Claude 2.1.347: 11 pass, 0 fail (buttons, status marks, log, focus guard, notes hand-over, test queue, update_blocks). `claude plugin validate .` passed. The suite never runs the slash command, so a scratch copy with one added c"
+    },
+    {
+      "at": "2026-12-18T05:49:20.236Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: There is no call to stop a subagent. Stop works by refusing the agent's tool calls in tool.check (deny), dropping its report in agent.report, and ignoring its update_blocks; the agent ends at its next"
+    },
+    {
+      "at": "2026-12-18T05:49:20.238Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Live status moved to the right of the feature button; Pause, Continue and Stop for testing; changed and NEW tags with Mark as seen; file sync at session start and after each turn; a notice when GitHub has a newer version. 12 tests pass; the user confirmed the Test button works live, the rest is not "
+    },
+    {
+      "at": "2026-12-18T05:52:27.258Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: tests.running is a list of runs, one per block; an agent's run is found with runOf(tests, agentId). Only Test all uses the queue and the cap of four; a single Test press always starts at once."
+    },
+    {
+      "at": "2026-12-18T05:52:27.259Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Testing is now one agent per feature, in parallel: each Test press starts its own agent at once, with a Stop beside it. The Test button moved to the right of the feature button. Test all starts four at a time and keeps the rest in line; Pause and Continue act on that line. 13 tests pass; not yet see"
     }
   ],
   "model": [
@@ -115,6 +169,12 @@
       "kind": "status",
       "by": "claude",
       "text": "Marked working: Index lines now end at a sentence or at a word with a mark, after a live test showed two cut mid-sentence. 10 of 10 tests pass."
+    },
+    {
+      "at": "2026-12-18T05:39:25.118Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: Added testBrief, the rules a test agent works under, with tests. 11 of 11 pass."
     }
   ],
   "mapping.scan": [
@@ -123,6 +183,24 @@
       "kind": "status",
       "by": "claude",
       "text": "Marked working: Tests cover path aliases, relative imports and a full scan through stand-in files."
+    },
+    {
+      "at": "2026-12-18T05:43:36.626Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: Test command (run from the project root): \"$HOME/Library/Application Support/Claude/claude-code/2.1.347/868551ef31b5/claude.app/Contents/MacOS/claude\" plugin test plugins/codeblocks-pane. Takes under "
+    },
+    {
+      "at": "2026-12-18T05:43:36.631Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: Ran `claude plugin test plugins/codeblocks-pane` with the desktop app's claude 2.1.347: 11 pass, 0 fail. Scan covered by 'the scan resolves aliases and relative imports' (analyze, readAliases) and, through scanProject, by the three 'with no map' / 'cannot be reached' / 'map by folders' tests."
+    },
+    {
+      "at": "2026-12-18T05:49:20.241Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: Added listSourceFiles, used to compare the project's files with the map. Covered by the keeping-up test."
     }
   ],
   "mapping.grouping": [
@@ -143,6 +221,18 @@
       "kind": "note",
       "by": "claude",
       "text": "Added to the notes: askModel first asks the 'sonnet' model and, if that fails for a reason other than being offline, retries exactly once with the session's own model ($.session.model()) before giving up with the UNREACH"
+    },
+    {
+      "at": "2026-12-18T05:43:36.635Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: Test command (run from the project root): \"$HOME/Library/Application Support/Claude/claude-code/2.1.347/868551ef31b5/claude.app/Contents/MacOS/claude\" plugin test plugins/codeblocks-pane. Takes under "
+    },
+    {
+      "at": "2026-12-18T05:43:36.639Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: Ran `claude plugin test plugins/codeblocks-pane` with the desktop app's claude 2.1.347: 11 pass, 0 fail. Grouping covered by 'every file lands in one block, and edges come from imports', 'a large folder is split into its sub-folders', 'with no map, one press reads the project once and Claude groups "
     }
   ],
   "tests": [
@@ -163,6 +253,38 @@
       "kind": "status",
       "by": "claude",
       "text": "Marked working: 10 of 10 pass, including notes arriving on first touch."
+    },
+    {
+      "at": "2026-12-18T05:39:25.120Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: An endless Progress is drawn by the test kit as a Text reading '<label> Running…'; read strips from Text elements, not from Progress."
+    },
+    {
+      "at": "2026-12-18T05:39:25.121Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: 11 of 11 pass, including the test runner, live strips and green expiry."
+    },
+    {
+      "at": "2026-12-18T05:49:20.244Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: 12 of 12 pass, including change tracking, pause/stop and the release notice."
+    },
+    {
+      "at": "2026-12-18T05:52:27.260Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: 13 of 13 pass, including parallel tests, the line cap, Pause and Stop."
+    }
+  ],
+  "mapping": [
+    {
+      "at": "2026-12-18T05:43:18.330Z",
+      "kind": "note",
+      "by": "you",
+      "text": "Started a test"
     }
   ]
 }

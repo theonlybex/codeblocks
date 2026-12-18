@@ -334,3 +334,44 @@ export function featureIndex(map: FeatureMap, idx: Index): string {
     ...(rows.length > 80 ? [`- and ${rows.length - 80} more in .codeblocks/map.json`] : []),
   ].join('\n')
 }
+
+// The brief a test agent gets for one block: what to check, how to prove it,
+// and how to report. `guide` is the project's own testing note, if any.
+export function testBrief(map: FeatureMap, idx: Index, id: string, guide: string): string | null {
+  const block = idx.byId.get(id)
+  if (!block) return null
+  const path = idx.ancestors(id).map(x => idx.byId.get(x)?.name ?? x).join(' → ')
+  const parts = idx
+    .subtree(id)
+    .map(x => idx.byId.get(x))
+    .filter((b): b is Block => b !== undefined && b.files.length > 0)
+  const entry = idx.subtree(id).flatMap(x => idx.byId.get(x)?.entrypoints ?? [])
+  const lines = [
+    `Test one feature of this project and record the result. The feature is "${path}" (\`${id}\`).`,
+    block.summary ?? '',
+    '',
+    'What to test, part by part (record a result for each id):',
+    ...parts.flatMap(p => [
+      `- ${p.name} (\`${p.id}\`)`,
+      ...p.files.slice(0, 40).map(f => `    ${f}`),
+    ]),
+    ...(entry.length ? ['', `Entrypoints: ${entry.join(', ')}`] : []),
+    ...(guide.trim() ? ['', 'How this project is tested (from .codeblocks/notes/testing.md):', guide.trim().slice(0, 3000)] : []),
+    '',
+    'How to work:',
+    '1. Open the files with the Read tool: the notes kept for this feature arrive with the first file, and may already say how it is tested.',
+    '2. Find how to prove it works: existing tests that cover these files, the project\'s test command, or failing those, running the feature itself.',
+    '3. Run that and read the output.',
+    '4. Record the result with the tool `mcp__codeblocks-pane__update_blocks` (if it is not loaded, load it first with ToolSearch, query `select:mcp__codeblocks-pane__update_blocks`): one update per part id above, each with a `status` and a one-line `note` naming what you ran and what it showed. Put the command that tests it in `learned`, so the next test is quicker.',
+    '',
+    'Rules:',
+    '- "working" only when you ran something and saw it pass. Reading the code and judging it right is not a test.',
+    '- "broken" when a test fails or the feature errors: the note carries the command and the error.',
+    '- If nothing can be run (no tests, no way to start it), record "untested" with a note that begins "Could not test:" and says why. Do not guess a colour.',
+    '- Do not change the feature\'s code, and do not fix what fails: report it. Do not edit any file in the project.',
+    '- Other agents may be testing other features at the same time: run tests scoped to this feature where you can, and do not stop or restart processes you did not start.',
+    '- End with one line saying what you recorded.',
+  ]
+
+  return lines.filter((l, i, all) => !(l === '' && all[i - 1] === '')).join('\n')
+}
