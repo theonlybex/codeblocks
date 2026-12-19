@@ -72,6 +72,13 @@ Plugins, Add marketplace with `theonlybex/codeblocks`, then Add plugin.
 - **Stop, Pause, Continue.** **Stop** beside a feature ends that one test. When Test all has
   features waiting in line, **Pause** lets the tests in flight finish and starts none from
   the line, **Continue** resumes it, and **Stop all** ends everything.
+- **Errors.** When a command Claude runs prints an error that names a file of the project (a
+  failing test, a compiler error, a stack trace), the feature that owns the file moves to
+  **Broken** with the error line and the place on its button, and the lines around it in its
+  details. **Have Claude fix it** hands Claude the error. The mark clears by itself when the same
+  command stops failing there, and the feature then waits for a test. An error you paste into a
+  message is caught the same way. An error that names no project file is not caught, and neither
+  is one in a terminal Claude did not run.
 - **Updates.** Claude Code updates plugins by itself only for marketplaces with auto-update
   on, and for one added from GitHub it is off until you turn it on: `/plugin`, Marketplaces,
   `codeblocks`, auto-update. With it on, new versions arrive at startup. Either way, the pane

@@ -2,6 +2,20 @@
 // Whether a block works: tested and fine, built but not yet tested, or failing.
 export type Status = 'working' | 'untested' | 'broken'
 
+// An error caught for a block: the line that says what went wrong, the file
+// it points at, and where it was seen.
+export type Fault = {
+  text: string
+  file: string
+  line?: number
+  // The lines around it, as they were printed.
+  excerpt: string
+  // 'command': a command Claude ran printed it. 'you': it was in your message.
+  from: 'command' | 'you'
+  command?: string
+  at: string
+}
+
 export type Block = {
   id: string
   name: string
@@ -16,6 +30,8 @@ export type Block = {
   isNew?: boolean
   // Files added or edited since it was last tested or marked as seen.
   changed?: string[]
+  // The error that made it broken, until it is fixed, tested or dismissed.
+  error?: Fault
 }
 
 export type Edge = {
@@ -37,10 +53,11 @@ export type FeatureMap = {
   groupedBy?: 'model' | 'folders'
 }
 
-// One line of a block's history: an edit Claude made, a status change, a note.
+// One line of a block's history: an edit Claude made, a status change, a note,
+// an error that was caught.
 export type LogEntry = {
   at: string
-  kind: 'edit' | 'status' | 'note'
+  kind: 'edit' | 'status' | 'note' | 'error'
   text: string
   by: 'claude' | 'you'
   file?: string

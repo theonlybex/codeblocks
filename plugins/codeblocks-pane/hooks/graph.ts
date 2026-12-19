@@ -1,6 +1,6 @@
 // Pure functions over a feature map: index it, work out each block's status,
 // and pick what one level of the map shows.
-import type { Block, FeatureMap, Status } from '../types'
+import type { Block, Fault, FeatureMap, Status } from '../types'
 
 export type Index = {
   byId: Map<string, Block>
@@ -374,4 +374,179 @@ export function testBrief(map: FeatureMap, idx: Index, id: string, guide: string
   ]
 
   return lines.filter((l, i, all) => !(l === '' && all[i - 1] === '')).join('\n')
+}
+
+// ---- Errors ----------------------------------------------------------------
+
+// An error found in printed output and pinned to a file of the project.
+export type FoundFault = { file: string; line?: number; text: string; excerpt: string }
+
+const FAULT_LINES = 500
+const FAULT_LINE_CHARS = 400
+const FAULT_REACH = 12
+const FAULT_EXCERPT = 10
+export const FAULTS_PER_OUTPUT = 8
+// Where the text came from decides how much it takes to count as an error:
+// 'failed' is the output of a command that did fail, 'quiet' the output of
+// one that exited fine (a pipe can hide a failure, but most such output only
+// mentions errors), 'typed' a message someone wrote.
+export type FaultSource = 'failed' | 'quiet' | 'typed'
+// A line a tool prints when something failed. Loose is for 'failed'; strict
+// is for text that may be anything.
+const LOOSE_FAULT =
+  /\b(?:[A-Za-z_$][\w$.]*)?(?:Error|Exception)\b(?![-./\w])|\berror\b(?![-./\w])|^\s*(?:FAIL|FAILED|ERROR)\b|\bpanic:|\bUnhandled\b|\bnot ok\b/
+const STRICT_FAULT =
+  /\b(?:[A-Za-z_$][\w$.]*)?(?:Error|Exception)\s*:|\berror\s+TS\d+|\berror\[E\d+\]|^\s*error:|^\s*(?:FAIL|FAILED)\b|\bpanic:|\bUnhandled\b/
+// Output that still reports failures, whatever the exit code said.
+export const STILL_FAILING = /\b[1-9]\d*\s+(?:fail|failed|failing|failures?|errors?)\b/i
+
+// Commands that look at files and run nothing: what they print is not a result.
+export const LOOKS_ONLY =
+  /^(?:cd\s+\S+\s*(?:&&|;)\s*)?(?:grep|rg|ag|cat|sed|head|tail|less|git|ls|find|awk|echo|diff|wc|jq|tree|stat|file)\b/
+
+export const isTestFile = (file: string) =>
+  /(^|\/)(tests?|__tests__|specs?|e2e)\//.test(file) || /[._-](test|spec)\.[a-z0-9]+$/i.test(file)
+
+const PATH_CHAR = /[\w.\-/\\@]/
+const lineAfter = (rest: string): number | undefined => {
+  const m = /^(?:[:(](\d+)|", line (\d+))/.exec(rest)
+  const n = m ? Number.parseInt(m[1] ?? m[2] ?? '', 10) : Number.NaN
+
+  return Number.isFinite(n) ? n : undefined
+}
+
+// The project file a line of output names, if any: by its path from the
+// project's root (bare, after "./" or after the root itself), or, failing
+// that, by a path only one file of the project ends with (a tool run from a
+// sub-folder prints paths from there).
+function fileNamed(
+  line: string,
+  files: string[],
+  known: Set<string>,
+  root: string,
+): { file: string; line?: number } | null {
+  for (const file of files) {
+    let from = 0
+    for (;;) {
+      const k = line.indexOf(file, from)
+      if (k < 0) break
+      from = k + 1
+      const before = line.slice(0, k)
+      const rest = line.slice(k + file.length)
+      const next = rest[0] ?? ''
+      const isWholeEnd = next === '' || (!/[\w\-/]/.test(next) && !/^\.\w/.test(rest))
+      const prev = before[before.length - 1] ?? ''
+      const isWholeStart =
+        before === '' ||
+        !PATH_CHAR.test(prev) ||
+        before.endsWith(`${root}/`) ||
+        /(^|[^\w.\-/\\@])\.\/$/.test(before)
+      if (isWholeStart && isWholeEnd) return { file, line: lineAfter(rest) }
+    }
+  }
+  for (const m of line.matchAll(/[\w@.\-/]*[\w\-]\.[A-Za-z0-9]{1,8}/g)) {
+    const token = m[0].replace(/^\.\//, '')
+    if (known.has(token) || !token.includes('/')) continue
+    const ends = files.filter(f => f.endsWith(`/${token}`))
+    if (ends.length === 1) {
+      return { file: ends[0] as string, line: lineAfter(line.slice((m.index ?? 0) + m[0].length)) }
+    }
+  }
+
+  return null
+}
+
+// Reads printed output for errors that point at files of the project. Each
+// error line is pinned to the nearest file named beside it: the line itself
+// (a compiler), the frame under it (a JavaScript stack) or the frame above it
+// (a Python traceback). An error that names no project file is left out:
+// there is no telling which feature it belongs to.
+export function findFaults(
+  output: string,
+  files: string[],
+  root: string,
+  source: FaultSource = 'failed',
+): FoundFault[] {
+  const isStrict = source !== 'failed'
+  const known = new Set(files)
+  // Longer paths first, so "src/a/b.ts" is not read as "a/b.ts".
+  const byLength = [...files].sort((a, b) => b.length - a.length)
+  const lines = output
+    .replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')
+    .split('\n')
+    .slice(-FAULT_LINES)
+    .map(l => l.replace(/\r$/, '').slice(0, FAULT_LINE_CHARS))
+  const pattern = isStrict ? STRICT_FAULT : LOOSE_FAULT
+  const named = lines.map(l => (l.trim() === '' ? null : fileNamed(l, byLength, known, root)))
+  const found: FoundFault[] = []
+  for (let j = 0; j < lines.length; j++) {
+    const here = named[j]
+    const text = lines[j] as string
+    // "path:12:3: message" from a command that failed is a report in itself
+    // (some compilers never say "error"), unless it calls itself less.
+    const isPlaced =
+      source === 'failed' && here?.line !== undefined &&
+      text.replace(`${root}/`, '').replace(/^\.\//, '').startsWith(here.file) &&
+      !/\b(?:warning|warn|note|info|hint)\b/i.test(text)
+    if (!pattern.test(text) && !isPlaced) continue
+    let at = -1
+    for (let d = 0; d <= FAULT_REACH && at < 0; d++) {
+      if (named[j + d]) at = j + d
+      else if (named[j - d]) at = j - d
+    }
+    const hit = at >= 0 ? named[at] : null
+    if (!hit || found.some(f => f.file === hit.file)) continue
+    // A search result, a log or a data file has words before its "Error:":
+    // the file and line, then code; a key, then a quoted string. A report
+    // starts with the error, after at most the place (pytest adds an "E").
+    // A typed message is held to that only where the file shares the line.
+    if (source === 'quiet' || (source === 'typed' && at === j)) {
+      const bare = text.replace(`${root}/`, '').replace(hit.file, '')
+      const lead = bare.slice(0, pattern.exec(bare)?.index ?? 0).replace(/^\s*E\s/, '')
+      if (/[A-Za-z]/.test(lead)) continue
+    }
+    const first = Math.max(0, Math.min(j, at) - 1)
+    const last = Math.min(lines.length, Math.max(first + FAULT_EXCERPT, Math.max(j, at) + 2))
+    found.push({
+      file: hit.file,
+      ...(hit.line !== undefined ? { line: hit.line } : {}),
+      text: (lines[j] as string).trim().replace(/\s+/g, ' ').slice(0, 240),
+      excerpt: lines
+        .slice(first, Math.min(last, first + FAULT_EXCERPT + 4))
+        .map(l => l.slice(0, 200))
+        .join('\n')
+        .trim(),
+    })
+  }
+  // A failing test names its own file too: the code it ran is the better lead.
+  const inCode = found.filter(f => !isTestFile(f.file))
+
+  return (inCode.length > 0 ? inCode : found).slice(0, FAULTS_PER_OUTPUT)
+}
+
+export const faultPlace = (fault: Pick<Fault, 'file' | 'line'>) =>
+  fault.line !== undefined ? `${fault.file}:${fault.line}` : fault.file
+
+// What Claude is asked when someone presses "Have Claude fix it".
+export function fixBrief(items: { block: Block; fault: Fault }[]): string {
+  const one = items.length === 1
+  const head = one
+    ? `Fix the error CodeBlocks caught in the feature "${items[0]?.block.name}" (\`${items[0]?.block.id}\`).`
+    : `Fix the errors CodeBlocks caught in these features: ${items.map(i => `"${i.block.name}" (\`${i.block.id}\`)`).join(', ')}.`
+  const body = items.map(({ block, fault }) =>
+    [
+      `${block.name}, at ${faultPlace(fault)}:`,
+      '```',
+      fault.excerpt || fault.text,
+      '```',
+      fault.command ? `It came from: \`${fault.command}\`` : 'It was in a message from the user.',
+    ].join('\n'),
+  )
+  const commands = [...new Set(items.map(i => i.fault.command).filter(Boolean))]
+  const tail =
+    commands.length > 0
+      ? `Find the cause, fix it, then run ${commands.map(c => `\`${c}\``).join(' and ')} again: the feature leaves Broken when that passes. Then record what you verified with the update_blocks tool.`
+      : 'Find the cause, fix it, check that it is gone, and record the result with the update_blocks tool.'
+
+  return [head, '', ...body, '', tail].join('\n')
 }

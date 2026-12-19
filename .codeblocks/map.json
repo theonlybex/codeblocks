@@ -15,8 +15,8 @@
         "/codeblocks focus <feature>",
         "update_blocks tool"
       ],
-      "status": "working",
-      "statusNote": "Ran `claude plugin test plugins/codeblocks-pane` with the desktop app's Claude 2.1.347: 11 pass, 0 fail (buttons, status marks, log, focus guard, notes hand-over, test queue, update_blocks). `claude plugin validate .` passed. The suite never runs the slash command, so a scratch copy with one added c"
+      "status": "untested",
+      "statusNote": "Error catching passes its tests and worked live through the command hook (caught, told Claude, cleared on a passing run). The error line on the button, the details section and the Fix and Dismiss buttons have not been looked at live."
     },
     {
       "id": "model",
@@ -27,7 +27,7 @@
         "plugins/codeblocks-pane/hooks/graph.ts"
       ],
       "status": "working",
-      "statusNote": "Added testBrief, the rules a test agent works under, with tests. 11 of 11 pass."
+      "statusNote": "Suite passes 15 of 15, including findFaults on compiler, JavaScript stack, Python traceback, sub-folder path, search-result and quoted-error cases; caught and cleared a stand-in error live."
     },
     {
       "id": "mapping",
@@ -45,7 +45,7 @@
         "plugins/codeblocks-pane/hooks/scan.ts"
       ],
       "status": "working",
-      "statusNote": "Added listSourceFiles, used to compare the project's files with the map. Covered by the keeping-up test."
+      "statusNote": "It was only broken by a stand-in error for a live check of error catching; its own tests (aliases, relative imports) pass in the suite, 15 of 15."
     },
     {
       "id": "mapping.grouping",
@@ -67,7 +67,7 @@
         "plugins/codeblocks-pane/tests/pane.test.tsx"
       ],
       "status": "working",
-      "statusNote": "13 of 13 pass, including parallel tests, the line cap, Pause and Stop."
+      "statusNote": "Two tests added for error catching; all 15 pass."
     }
   ],
   "edges": [

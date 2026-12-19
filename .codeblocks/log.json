@@ -143,6 +143,24 @@
       "kind": "note",
       "by": "claude",
       "text": "Testing is now one agent per feature, in parallel: each Test press starts its own agent at once, with a Stop beside it. The Test button moved to the right of the feature button. Test all starts four at a time and keeps the rest in line; Pause and Continue act on that line. 13 tests pass; not yet see"
+    },
+    {
+      "at": "2026-12-18T23:26:35.501Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: Caught errors live on the block as `error` (text, file, line, excerpt, from, command). `catchFaults` in register.tsx sets and clears them; `setStatus` always drops `error`, so any verdict from a perso"
+    },
+    {
+      "at": "2026-12-18T23:26:35.502Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added error catching: a command's error output, or an error pasted into a message, moves the feature that owns the named file to Broken with the error on its button and details."
+    },
+    {
+      "at": "2026-12-18T23:28:06.280Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked needs testing: Error catching passes its tests and worked live through the command hook (caught, told Claude, cleared on a passing run). The error line on the button, the details section and the Fix and Dismiss buttons have not been looked at live."
     }
   ],
   "model": [
@@ -175,6 +193,30 @@
       "kind": "status",
       "by": "claude",
       "text": "Marked working: Added testBrief, the rules a test agent works under, with tests. 11 of 11 pass."
+    },
+    {
+      "at": "2026-12-18T23:26:35.504Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: `findFaults` has a loose pattern for a command that failed and a strict one for output of a command that exited 0 or text someone typed. In strict mode a line where code sits between the place and the"
+    },
+    {
+      "at": "2026-12-18T23:26:35.504Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added findFaults (reads printed output for errors pinned to project files), fixBrief and faultPlace."
+    },
+    {
+      "at": "2026-12-18T23:27:46.197Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "findFaults now takes the source of the text (failed, quiet, typed): output of a command that exited fine must start its line with the error, so a printed log or saved file that quotes an error is not caught again."
+    },
+    {
+      "at": "2026-12-18T23:28:06.273Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: Suite passes 15 of 15, including findFaults on compiler, JavaScript stack, Python traceback, sub-folder path, search-result and quoted-error cases; caught and cleared a stand-in error live."
     }
   ],
   "mapping.scan": [
@@ -201,6 +243,39 @@
       "kind": "status",
       "by": "claude",
       "text": "Marked working: Added listSourceFiles, used to compare the project's files with the map. Covered by the keeping-up test."
+    },
+    {
+      "at": "2026-12-18T23:26:37.935Z",
+      "kind": "error",
+      "by": "claude",
+      "text": "plugins/codeblocks-pane/hooks/scan.ts(12,3): error TS2322: live check of error catching, not a real error (plugins/codeblocks-pane/hooks/scan.ts:12)",
+      "file": "plugins/codeblocks-pane/hooks/scan.ts"
+    },
+    {
+      "at": "2026-12-18T23:26:42.607Z",
+      "kind": "error",
+      "by": "claude",
+      "text": "\"excerpt\": \"Exit code 1\\nplugins/codeblocks-pane/hooks/scan.ts(12,3): error TS2322: live check of error catching, not a real error\", (plugins/codeblocks-pane/hooks/scan.ts:12)",
+      "file": "plugins/codeblocks-pane/hooks/scan.ts"
+    },
+    {
+      "at": "2026-12-18T23:27:47.712Z",
+      "kind": "error",
+      "by": "claude",
+      "text": "plugins/codeblocks-pane/hooks/scan.ts(12,3): error TS2322: live check of error catching, not a real error (plugins/codeblocks-pane/hooks/scan.ts:12)",
+      "file": "plugins/codeblocks-pane/hooks/scan.ts"
+    },
+    {
+      "at": "2026-12-18T23:27:53.014Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "No longer fails in `sh livecheck.sh`: back to needs testing"
+    },
+    {
+      "at": "2026-12-18T23:28:06.267Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: It was only broken by a stand-in error for a live check of error catching; its own tests (aliases, relative imports) pass in the suite, 15 of 15."
     }
   ],
   "mapping.grouping": [
@@ -277,6 +352,12 @@
       "kind": "status",
       "by": "claude",
       "text": "Marked working: 13 of 13 pass, including parallel tests, the line cap, Pause and Stop."
+    },
+    {
+      "at": "2026-12-18T23:28:06.277Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: Two tests added for error catching; all 15 pass."
     }
   ],
   "mapping": [

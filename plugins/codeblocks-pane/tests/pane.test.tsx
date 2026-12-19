@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import type { FeatureMap } from '../types'
-import { computeLevel, featureIndex, indexMap, statusOf, tally } from '../hooks/graph'
+import { computeLevel, featureIndex, findFaults, indexMap, statusOf, tally } from '../hooks/graph'
 import { assemble, draftsFromFolders, parseDrafts } from '../hooks/mapping'
 import { analyze, readAliases } from '../hooks/scan'
 
@@ -735,4 +735,191 @@ test('keeping up: edits and new files show as changed or new, tests can be pause
   expect(dropped.consumed).toBeDefined()
   expect(spawned).toBe(1)
   await ui.unmount()
+})
+
+test('errors in printed output are pinned to the project file they point at', () => {
+  const files = ['src/cart/store.ts', 'src/cart/store.test.ts', 'src/lib/db.ts', 'api/jobs/mail.py']
+  const root = '/work/shop'
+
+  // A compiler: the error and the file share a line.
+  const tsc = findFaults(
+    "src/cart/store.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'.\nFound 1 error.",
+    files, root,
+  )
+  expect(tsc.map(f => [f.file, f.line])).toEqual([['src/cart/store.ts', 12]])
+  expect(tsc[0]?.text).toMatch(/error TS2322/)
+
+  // A JavaScript stack: the frame under the message, by its full path. The
+  // test file is named too, but the code it ran is the lead.
+  const stack = findFaults(
+    [
+      'src/cart/store.test.ts:',
+      "TypeError: undefined is not an object (evaluating 'cart.items')",
+      '      at total (/work/shop/src/cart/store.ts:31:14)',
+      '      at <anonymous> (/work/shop/src/cart/store.test.ts:9:10)',
+      '(fail) total adds up',
+    ].join('\n'),
+    files, root,
+  )
+  expect(stack.map(f => [f.file, f.line])).toEqual([['src/cart/store.ts', 31]])
+  expect(stack[0]?.excerpt).toMatch(/at total/)
+
+  // A Python traceback: the frame above the message.
+  const py = findFaults(
+    [
+      'Traceback (most recent call last):',
+      '  File "/work/shop/api/jobs/mail.py", line 7, in send',
+      '    raise ValueError("no recipient")',
+      'ValueError: no recipient',
+    ].join('\n'),
+    files, root,
+  )
+  expect(py.map(f => [f.file, f.line])).toEqual([['api/jobs/mail.py', 7]])
+
+  // A tool run from a sub-folder prints paths from there: one file ends so.
+  expect(findFaults('jobs/mail.py:3: error: Name "x" is not defined', files, root).map(f => f.file)).toEqual(['api/jobs/mail.py'])
+
+  // A longer path that only ends like a project file is someone else's.
+  expect(findFaults('Error: boom\n    at f (/work/other/src/lib/db.ts:1:1)', files, root)).toEqual([])
+  // An error that names no project file belongs to no feature.
+  expect(findFaults('Error: connect ECONNREFUSED 127.0.0.1:5432', files, root)).toEqual([])
+  // Prose about errors is not an error report.
+  expect(findFaults('please add error handling to src/cart/store.ts', files, root, 'typed')).toEqual([])
+  expect(findFaults('src/lib/db.ts: there is an error in here somewhere', files, root, 'typed')).toEqual([])
+  // A search result is code, not a report.
+  expect(findFaults("src/lib/db.ts:3:  throw new Error('Error: no database')", files, root, 'quiet')).toEqual([])
+  // Output that quotes an error (a saved file, a log) is not that error again.
+  const QUOTED = ' "text": "src/cart/store.ts(12,5): error TS2322: wrong type",\n "excerpt": "Exit code 1\\nsrc/cart/store.ts(12,5): error TS2322: wrong type",'
+  expect(findFaults(QUOTED, files, root, 'quiet')).toEqual([])
+  // A command that exited fine but printed a real report (a pipe hid the exit code) still counts.
+  expect(findFaults('E   ValueError: no recipient\napi/jobs/mail.py:7: ValueError', files, root, 'quiet').map(f => f.file)).toEqual(['api/jobs/mail.py'])
+  // A compiler that never says "error": the place and a message, from a command that failed.
+  expect(findFaults('# shop/api\n./src/lib/db.ts:5:2: undefined: connect', files, root).map(f => [f.file, f.line])).toEqual([['src/lib/db.ts', 5]])
+  expect(findFaults('src/lib/db.ts:5:2: warning: unused variable', files, root)).toEqual([])
+})
+
+test('a failing command moves the feature it names to Broken with the error on it, and a passing run clears it', async ($, on) => {
+  const TWO: FeatureMap = {
+    project: 'shop',
+    blocks: [
+      { id: 'cart', name: 'Cart', parent: null, summary: 'The basket.', files: ['src/cart/store.ts'], status: 'working' },
+      { id: 'mail', name: 'Mail', parent: null, files: ['src/mail/send.ts'], status: 'working' },
+      { id: 'core', name: 'Core', parent: null, files: ['src/lib/db.ts'], status: 'working' },
+    ],
+    edges: [],
+  }
+  const files = new Map<string, string>([['/work/shop/.codeblocks/map.json', JSON.stringify(TWO)]])
+  const prompts: { text: string; context: string }[] = []
+  const toasts: string[] = []
+  let answer: Record<string, unknown> = { result: {} }
+  mock.clock(on)
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: 1, isLink: false } }))
+  on('command.register', () => ({ value: { command: 'codeblocks' } }))
+  on('tool.register', () => ({ value: { tool: 'mcp__codeblocks-pane__update_blocks' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.toast', (_, e) => { toasts.push(String((e as { text?: unknown }).text ?? '')); return { value: undefined } })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.root', () => ({ value: '/work/shop' }))
+  on('process.run', () => ({
+    value: { exitCode: 0, stdout: 'src/cart/store.ts\nsrc/mail/send.ts\nsrc/lib/db.ts', stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+  }))
+  on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
+  on('fs.read', (_, e) => {
+    const text = files.get(e.path)
+    if (text === undefined) throw new Error('missing')
+
+    return { value: text }
+  })
+  on('fs.write', (_, e) => { files.set(e.path, e.text); return { value: undefined } })
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined as never }))
+  on('http.fetch', () => { throw new Error('offline') })
+  on('prompt.submit', (_, e) => { prompts.push({ text: e.text, context: (e.context ?? []).join('\n') }); return { text: e.text } })
+  on('tool.call', () => answer as never)
+  on('tool.check', () => ({ decision: 'allow' as const }))
+
+  await $.session.start({ cwd: '/work/shop', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const saved = () => JSON.parse(files.get('/work/shop/.codeblocks/map.json') ?? '{}') as FeatureMap
+  const block = (id: string) => saved().blocks.find(b => b.id === id)
+  const log = () => JSON.parse(files.get('/work/shop/.codeblocks/log.json') ?? '{}') as Record<string, { kind: string; text: string }[]>
+  const FAILED =
+    "Exit code 1\nTypeError: undefined is not an object (evaluating 'cart.items')\n      at total (/work/shop/src/cart/store.ts:31:14)\n 0 pass\n 1 fail"
+
+  // The command fails and its output names a file of Cart.
+  answer = { isError: true, result: FAILED, text: FAILED }
+  const ran = await $.tool.call({ tool: 'Bash', command: 'bun test   2>&1 | tail -20' })
+  expect(block('cart')?.status).toBe('broken')
+  expect(block('cart')?.error?.file).toBe('src/cart/store.ts')
+  expect(block('cart')?.error?.line).toBe(31)
+  expect(block('cart')?.error?.command).toBe('bun test')
+  expect(block('mail')?.status).toBe('working')
+  // Claude is told, beside the command's result.
+  expect((ran.context ?? []).join('\n')).toMatch(/marked the feature "Cart" broken/)
+  expect(toasts.join('\n')).toMatch(/caught an error in Cart/)
+  expect(log().cart?.at(-1)?.kind).toBe('error')
+
+  // The error is on the feature's button, with a way to have it fixed.
+  expect(await ui.find({ type: 'Text', text: /^Error · TypeError: undefined is not an object/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /1 error caught/ })).toBeDefined()
+  await ui.press({ key: 'fix:cart' })
+  expect(prompts.at(-1)?.text).toMatch(/^Fix the error CodeBlocks caught in the feature "Cart"/)
+  expect(prompts.at(-1)?.text).toMatch(/src\/cart\/store\.ts:31/)
+  expect(prompts.at(-1)?.text).toMatch(/`bun test`/)
+  // That prompt quotes the error; it is not caught as a second one.
+  expect(block('cart')?.error?.from).toBe('command')
+
+  // Its details show where it failed and the lines around it.
+  await ui.press({ key: 'block:cart' })
+  expect(await ui.find({ type: 'Text', text: /^ERROR CAUGHT$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /at total/ })).toBeDefined()
+  expect(await ui.find({ key: 'dismiss-error:cart' })).toBeDefined()
+
+  // The same failure again is not logged twice.
+  const before = log().cart?.length
+  await $.tool.call({ tool: 'Bash', command: 'bun test 2>&1 | tail -20' })
+  expect(log().cart?.length).toBe(before)
+
+  // A run that still reports failures clears nothing, whatever its exit code.
+  answer = { result: { stdout: ' 4 pass\n 1 fail', stderr: '' }, text: ' 4 pass\n 1 fail' }
+  await $.tool.call({ tool: 'Bash', command: 'bun test | tail -3' })
+  expect(block('cart')?.status).toBe('broken')
+
+  // The command passes: Cart leaves Broken, and waits for a real test.
+  answer = { result: { stdout: ' 5 pass\n 0 fail', stderr: '' }, text: ' 5 pass\n 0 fail' }
+  const passed = await $.tool.call({ tool: 'Bash', command: 'bun test' })
+  expect(block('cart')?.status).toBe('untested')
+  expect(block('cart')?.error).toBeUndefined()
+  expect((passed.context ?? []).join('\n')).toMatch(/"Cart" no longer fails here/)
+
+  // A piped command hides its exit code: the error in its output still counts.
+  const MASKED = 'src/mail/send.ts(4,1): error TS2304: Cannot find name "smtp".'
+  answer = { result: { stdout: MASKED, stderr: '' }, text: MASKED }
+  await $.tool.call({ tool: 'Bash', command: 'npx tsc --noEmit | tail -5' })
+  expect(block('mail')?.status).toBe('broken')
+  expect(block('mail')?.error?.line).toBe(4)
+  // Dismiss puts it back to needing a test.
+  await ui.press({ key: 'block:mail' })
+  await ui.press({ key: 'dismiss-error:mail' })
+  expect(block('mail')?.status).toBe('untested')
+  expect(block('mail')?.error).toBeUndefined()
+
+  // Looking at files is not running them: a search that prints "Error:" marks nothing.
+  answer = { result: { stdout: "src/lib/db.ts:3:  throw new Error('Error: no database')", stderr: '' }, text: "src/lib/db.ts:3:  throw new Error('Error: no database')", isReadOnly: true }
+  await $.tool.call({ tool: 'Bash', command: 'grep -n Error: src/lib/db.ts' })
+  expect(block('core')?.status).toBe('working')
+
+  // An error pasted into a message marks its feature too, and Claude is told.
+  await $.prompt.submit({
+    text: 'the app crashes on start:\nError: no database\n    at connect (/work/shop/src/lib/db.ts:3:9)',
+    wait: true,
+    origin: { kind: 'composer' },
+  })
+  expect(block('core')?.status).toBe('broken')
+  expect(block('core')?.error?.from).toBe('you')
+  expect(prompts.at(-1)?.context).toMatch(/points at the feature "Core"/)
+  // A verdict replaces the caught error.
+  await $.tool.run({ tool: 'mcp__codeblocks-pane__update_blocks', tool_use_id: 't1', updates: [{ block: 'core', status: 'working', note: 'started the app, it connects' }] } as never)
+  expect(block('core')?.status).toBe('working')
+  expect(block('core')?.error).toBeUndefined()
 })

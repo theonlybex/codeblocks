@@ -1,15 +1,21 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Activity, Block, FeatureMap, Job, LogEntry, Nav, Release, Status, TestRun, Tests } from '../types'
+import type { Activity, Block, Fault, FeatureMap, Job, LogEntry, Nav, Release, Status, TestRun, Tests } from '../types'
 import {
+  FAULTS_PER_OUTPUT,
+  LOOKS_ONLY,
   STATUS_COLOR,
   STATUS_WORD,
+  STILL_FAILING,
   computeLevel,
   arrivalNote,
   connectionsOf,
   contextPack,
+  faultPlace,
   featureIndex,
+  findFaults,
+  fixBrief,
   indexMap,
   noteFile,
   outsideFocus,
@@ -48,6 +54,10 @@ const SYNC_EVERY_MS = 15 * 1000
 // GitHub is asked for a newer version at most this often.
 const RELEASE_CHECK_MS = 7 * 24 * 60 * 60 * 1000
 const CHANGED_KEPT = 60
+// How much of a caught error a feature's button and its details show.
+const FAULT_ON_CARD = 46
+const FAULTS_SHOWN = 3
+const EXCERPT_SHOWN = 10
 const UPDATE_COMMAND =
   'claude plugin marketplace update codeblocks && claude plugin update codeblocks-pane@codeblocks'
 const STATUSES: Status[] = ['working', 'untested', 'broken']
@@ -113,6 +123,19 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 const isStatus = (v: unknown): v is Status =>
   v === 'working' || v === 'untested' || v === 'broken'
 const two = (n: number) => String(n).padStart(2, '0')
+const cut = (text: string, n: number) => (text.length > n ? `${text.slice(0, n - 1)}…` : text)
+const cutStart = (text: string, n: number) => (text.length > n ? `…${text.slice(1 - n)}` : text)
+// A command as it is compared from one run to the next: spacing, "2>&1" and
+// a closing "| tail" do not make it another command.
+const sameCommand = (command: string) =>
+  command
+    .replace(/\s+/g, ' ')
+    .replace(/\s*2>&1/g, '')
+    .replace(/\s*\|\s*(?:tail|head)\b[^|]*$/, '')
+    .trim()
+    .slice(0, 300)
+// The prompt behind "Have Claude fix it" quotes the error: it is not a new one.
+const FIX_PROMPT = /^Fix the errors? CodeBlocks caught/
 
 function when(at: string): string {
   const d = new Date(at)
@@ -216,9 +239,13 @@ async function setStatus(
   await update($, mapAtom, cur =>
     cur && {
       ...cur,
-      blocks: cur.blocks.map(b =>
-        inside.has(b.id) ? { ...b, status, statusNote: note } : b,
-      ),
+      blocks: cur.blocks.map(b => {
+        if (!inside.has(b.id)) return b
+        // A verdict from a person or a test replaces a caught error.
+        const { error: _error, ...rest } = b
+
+        return { ...rest, status, statusNote: note }
+      }),
     },
   )
   const saved = await read($, mapAtom)
@@ -231,6 +258,103 @@ async function setStatus(
   })
 
   return true
+}
+
+// Reads output for errors that point at files of the project. The feature
+// that owns the file goes to Broken, with the error on it. A feature whose
+// error came from this same command and is no longer in its output goes back
+// to needing a test. Returns what Claude should know, a line each.
+async function catchFaults(
+  $: EngineInterface,
+  output: string,
+  source: { from: 'you' } | { from: 'command'; command: string; hasFailed: boolean },
+): Promise<string[]> {
+  const map = await read($, mapAtom)
+  if (!map) return []
+  // A command that exited fine, or a message, has to look like an error report.
+  const kind = source.from === 'you' ? 'typed' : source.hasFailed ? 'failed' : 'quiet'
+  const found = findFaults(output, map.blocks.flatMap(b => b.files), await $.session.root(), kind)
+  const at = new Date().toISOString()
+  const named = new Map<string, Fault>()
+  for (const f of found) {
+    const owner = map.blocks.find(b => b.files.includes(f.file))
+    if (!owner || named.has(owner.id)) continue
+    named.set(owner.id, {
+      ...f,
+      from: source.from,
+      ...(source.from === 'command' ? { command: source.command } : {}),
+      at,
+    })
+  }
+  // The same error seen again is not news.
+  const caught = new Map(
+    [...named].filter(([id, f]) => {
+      const old = map.blocks.find(b => b.id === id)?.error
+
+      return !(old && old.text === f.text && old.file === f.file)
+    }),
+  )
+  const hasPassed =
+    source.from === 'command' &&
+    (source.hasFailed
+      ? found.length > 0 && found.length < FAULTS_PER_OUTPUT
+      : !STILL_FAILING.test(output))
+  const cleared =
+    source.from === 'command' && hasPassed
+      ? map.blocks.filter(
+          b => b.error?.from === 'command' && b.error.command === source.command && !named.has(b.id),
+        )
+      : []
+  if (caught.size === 0 && cleared.length === 0) return []
+  const clearedIds = new Set(cleared.map(b => b.id))
+  await update($, mapAtom, cur =>
+    cur && {
+      ...cur,
+      blocks: cur.blocks.map(b => {
+        const fault = caught.get(b.id)
+        if (fault) {
+          return { ...b, status: 'broken' as const, statusNote: cut(fault.text, 140), error: fault }
+        }
+        if (!clearedIds.has(b.id)) return b
+        const { error: _error, ...rest } = b
+
+        return { ...rest, status: 'untested' as const, statusNote: 'the command that failed no longer fails here' }
+      }),
+    },
+  )
+  const saved = await read($, mapAtom)
+  if (saved) await save($, MAP_FILE, saved)
+  const said: string[] = []
+  for (const [id, fault] of caught) {
+    const name = map.blocks.find(b => b.id === id)?.name ?? id
+    await addLog($, id, {
+      at,
+      kind: 'error',
+      by: source.from === 'you' ? 'you' : 'claude',
+      text: `${fault.text} (${faultPlace(fault)})`,
+      file: fault.file,
+    })
+    said.push(
+      source.from === 'command'
+        ? `CodeBlocks marked the feature "${name}" broken: ${fault.text} (${faultPlace(fault)}). When it is fixed, run the same command again: the mark clears when it no longer fails there.`
+        : `CodeBlocks: the error in this message points at the feature "${name}" (${faultPlace(fault)}), now marked broken. When it is fixed and checked, record that with the update_blocks tool.`,
+    )
+  }
+  for (const b of cleared) {
+    await addLog($, b.id, {
+      at,
+      kind: 'status',
+      by: 'claude',
+      text: `No longer fails in \`${source.from === 'command' ? cut(source.command, 80) : ''}\`: back to ${STATUS_WORD.untested}`,
+    })
+    said.push(`CodeBlocks: the feature "${b.name}" no longer fails here and is back to "${STATUS_WORD.untested}".`)
+  }
+  if (caught.size > 0) {
+    const names = [...caught.keys()].map(id => map.blocks.find(b => b.id === id)?.name ?? id)
+    $.ui.toast(`CodeBlocks caught an error in ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`)
+  }
+
+  return said
 }
 
 // The block a project file belongs to. A file the map does not list (a new
@@ -954,6 +1078,10 @@ export const register: Register = on => {
       await update($, briefedAtom, list => [...list, MAIN_LOOP])
       extra.push(featureIndex(map, idx))
     }
+    // An error pasted into the message: the feature it points at goes to Broken.
+    if (!FIX_PROMPT.test(text)) {
+      extra.push(...(await catchFaults($, e.text, { from: 'you' }).catch(() => [] as string[])))
+    }
     // While a block is focused, Claude reads its context pack beside the prompt.
     const focus = await read($, focusAtom)
     const pack = focus !== null ? contextPack(map, idx, focus) : null
@@ -1006,6 +1134,29 @@ export const register: Register = on => {
     // Show what is being cooked while the call runs, not after it.
     await showWork($, who, e.tool, args).catch(() => undefined)
     const ran = await next(e)
+    // A command that printed an error naming a project file: that feature is
+    // broken. A test agent is left alone; it gives its own verdict.
+    if (e.tool === 'Bash') {
+      if (ran.deny !== undefined || ran.isReadOnly === true) return ran
+      const record = (ran.isError === true ? undefined : ran.result) as
+        | { stdout?: unknown; stderr?: unknown; backgroundTaskId?: unknown }
+        | undefined
+      const command = typeof args.command === 'string' ? sameCommand(args.command) : ''
+      // A command sent to the background has not printed its result yet.
+      const isWaiting = args.run_in_background === true || typeof record?.backgroundTaskId === 'string'
+      if (command === '' || isWaiting || runOf(await read($, testsAtom), who) !== undefined) return ran
+      // Reading or searching the code is not running it.
+      if (ran.isError !== true && LOOKS_ONLY.test(command)) return ran
+      const output =
+        ran.text ?? [record?.stdout, record?.stderr].filter(t => typeof t === 'string').join('\n')
+      const said = await catchFaults($, output, {
+        from: 'command',
+        command,
+        hasFailed: ran.isError === true,
+      }).catch(() => [] as string[])
+
+      return said.length > 0 ? { ...ran, context: [...(ran.context ?? []), said.join('\n')] } : ran
+    }
     if (!ARRIVAL_TOOLS.has(e.tool) || ran.deny !== undefined || ran.isError === true) return ran
     if (typeof path !== 'string') return ran
     if (EDIT_TOOLS.has(e.tool)) void noteEdit($, path, who).catch(() => undefined)
@@ -1181,6 +1332,20 @@ export const register: Register = on => {
     const changedIn = (id: string) =>
       idx.subtree(id).flatMap(x => idx.byId.get(x)?.changed ?? [])
     const isNewHere = (id: string) => idx.subtree(id).some(x => idx.byId.get(x)?.isNew === true)
+    // The errors caught in a block and everything inside it.
+    const faultsIn = (id: string) =>
+      idx.subtree(id).flatMap(x => {
+        const owner = idx.byId.get(x)
+
+        return owner?.error ? [{ block: owner, fault: owner.error }] : []
+      })
+    // Why a broken block is broken when no error was caught: the note a
+    // person or a test left with the verdict.
+    const brokenNote = (id: string) =>
+      idx.subtree(id).map(x => idx.byId.get(x)).find(b => b?.status === 'broken' && b.statusNote)?.statusNote
+    const askFix = (items: { block: Block; fault: Fault }[]) =>
+      $.prompt.submit({ text: fixBrief(items) }).then(() => undefined)
+    const faultCount = map.blocks.filter(b => b.error).length
     // The slot to the right of a feature's button: its test in flight (with a
     // way to stop it), Claude at work, its place in line, or the button that
     // starts a test.
@@ -1208,11 +1373,19 @@ export const register: Register = on => {
         )
       }
       const here = working.find(a => isWithin(a.block, feature.id))
+      const faults = feature.status === 'broken' ? faultsIn(feature.id) : []
+      // What to do next with it: test what is untested, fix what threw.
       const test =
         feature.status === 'untested' ? (
           <Box flexDirection="row">
             <Button key={`test:${feature.id}`} onPress={() => void startTest($, feature.id)}>
               Test this feature
+            </Button>
+          </Box>
+        ) : faults.length > 0 ? (
+          <Box flexDirection="row">
+            <Button key={`fix:${feature.id}`} onPress={() => askFix(faults)}>
+              Have Claude fix it
             </Button>
           </Box>
         ) : null
@@ -1288,6 +1461,19 @@ export const register: Register = on => {
               <Text color={STATUS_COLOR[node.status]}>●</Text> {STATUS_WORD[node.status]}
               <Text dimColor> · {plural(node.files, 'file')}</Text>
             </Text>
+            {node.status === 'broken' && faultsIn(node.id).length > 0 ? (
+              <Box flexDirection="column">
+                <Text size="caption" color="error">
+                  Error · {cut(faultsIn(node.id)[0]?.fault.text ?? '', FAULT_ON_CARD)}
+                </Text>
+                <Text dimColor mono size="caption">
+                  {cutStart(faultPlace(faultsIn(node.id)[0]?.fault ?? { file: '' }), FAULT_ON_CARD)}
+                  {faultsIn(node.id).length > 1 ? ` · and ${faultsIn(node.id).length - 1} more` : ''}
+                </Text>
+              </Box>
+            ) : node.status === 'broken' && brokenNote(node.id) ? (
+              <Text size="caption" color="error">{cut(brokenNote(node.id) ?? '', FAULT_ON_CARD)}</Text>
+            ) : null}
             {isNewHere(node.id) || changedIn(node.id).length > 0 ? (
               <Text size="caption" weight="semibold" color="warning">
                 {isNewHere(node.id) ? 'NEW' : ''}
@@ -1397,6 +1583,47 @@ export const register: Register = on => {
               ))}
             </Box>
           </Box>
+          {faultsIn(block.id).slice(0, FAULTS_SHOWN).map(({ block: owner, fault }) => (
+            <Box flexDirection="column" gap="sm">
+              <Text size="caption" weight="semibold" color="error">
+                ERROR CAUGHT{owner.id !== block.id ? ` IN ${owner.name.toUpperCase()}` : ''}
+              </Text>
+              <Text>{fault.text}</Text>
+              <Text mono size="footnote" wrap="truncate-start">{faultPlace(fault)}</Text>
+              <Text dimColor size="caption">
+                {when(fault.at)} ·{' '}
+                {fault.from === 'you' ? 'from your message' : `from the command ${cut(fault.command ?? '', 80)}`}
+              </Text>
+              <Box flexDirection="column">
+                {fault.excerpt.split('\n').slice(0, EXCERPT_SHOWN).map(line => (
+                  <Text dimColor mono size="footnote">{line === '' ? ' ' : line}</Text>
+                ))}
+              </Box>
+              <Box flexDirection="row" flexWrap="wrap" gap="sm">
+                <Button key={`fix-error:${owner.id}`} onPress={() => askFix([{ block: owner, fault }])}>
+                  Have Claude fix it
+                </Button>
+                <Button
+                  key={`dismiss-error:${owner.id}`}
+                  onPress={() =>
+                    setStatus($, owner.id, 'untested', 'you', 'error dismissed').then(() => undefined)
+                  }
+                >
+                  Dismiss
+                </Button>
+              </Box>
+              <Text dimColor size="caption">
+                {fault.from === 'command'
+                  ? 'It clears by itself when that command stops failing here. Dismiss puts the feature back to needs testing.'
+                  : 'Dismiss puts the feature back to needs testing; so does a test.'}
+              </Text>
+            </Box>
+          ))}
+          {faultsIn(block.id).length > FAULTS_SHOWN && (
+            <Text dimColor size="caption">
+              and {plural(faultsIn(block.id).length - FAULTS_SHOWN, 'more error')} in its parts
+            </Text>
+          )}
           {(isNewHere(block.id) || changedIn(block.id).length > 0) && (
             <Box flexDirection="column" gap="sm">
               <Text size="caption" weight="semibold" color="warning">
@@ -1462,7 +1689,11 @@ export const register: Register = on => {
               <Box flexDirection="column">
                 <Text size="footnote">
                   <Text dimColor>{when(item.at)}</Text>{' '}
-                  {item.kind === 'edit' ? '' : `${item.by === 'you' ? 'You' : 'Claude'}: `}
+                  {item.kind === 'edit'
+                    ? ''
+                    : item.kind === 'error'
+                      ? `Error caught${item.by === 'you' ? ' in your message' : ''}: `
+                      : `${item.by === 'you' ? 'You' : 'Claude'}: `}
                   {item.text}
                   {item.count && item.count > 1 ? ` ×${item.count}` : ''}
                 </Text>
@@ -1547,6 +1778,11 @@ export const register: Register = on => {
               </Button>
             </Box>
           </Box>
+        )}
+        {faultCount > 0 && (
+          <Text size="caption" color="error">
+            {plural(faultCount, 'error')} caught · under Broken, with the line that failed
+          </Text>
         )}
         {(newCount > 0 || changedCount > 0) && (
           <Text size="caption" color="warning">
