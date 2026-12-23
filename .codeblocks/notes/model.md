@@ -7,3 +7,4 @@
 - `outsideFocus` passes a file that belongs to a connected block, and a new file in a folder the focused block already uses. Everything else is "outside".
 - `featureIndex` deliberately leaves status out, so the instructions only change when the map does.
 - 2026-12-18: `findFaults` has a loose pattern for a command that failed and a strict one for output of a command that exited 0 or text someone typed. In strict mode a line where code sits between the place and the error word is treated as a search result, not a report.
+- 2026-12-23: A Python traceback quotes each frame's code, and that code often names an error (`raise ValueError(...)`, a comment). isQuotedCode skips those lines; without it the quoted line was taken as the error text.

@@ -11,6 +11,7 @@ import {
   computeLevel,
   arrivalNote,
   connectionsOf,
+  commandShown,
   contextPack,
   faultPlace,
   featureIndex,
@@ -54,8 +55,23 @@ const SYNC_EVERY_MS = 15 * 1000
 // GitHub is asked for a newer version at most this often.
 const RELEASE_CHECK_MS = 7 * 24 * 60 * 60 * 1000
 const CHANGED_KEPT = 60
-// How much of a caught error a feature's button and its details show.
-const FAULT_ON_CARD = 46
+// A feature's button is CARD_MIN cells wide at least, CARD_TEXT of them
+// inside its padding. The error on it wraps in that width, so a long error
+// makes the button taller and never wider: the slot beside it keeps its place.
+const CARD_MIN = 28
+const PART_MIN = 18
+const CARD_TEXT = 24
+// Letters of a caught error on a button (two rows of CARD_TEXT with its
+// "Error · " label), and of the place under it (one row, in mono).
+const FAULT_ON_CARD = 40
+const PLACE_ON_CARD = 24
+// The slot beside a button, when it holds text: wide enough to read, narrow
+// enough to sit to the right of the button in a pane of ordinary width. Its
+// text wraps inside it, to LIVE_LINES rows at most.
+const LIVE_WIDTH = 22
+const LIVE_LINES = 2
+// Letters of a file's path in that slot: the end of it, which names the file.
+const FILE_IN_SLOT = 30
 const FAULTS_SHOWN = 3
 const EXCERPT_SHOWN = 10
 const UPDATE_COMMAND =
@@ -826,7 +842,7 @@ async function showWork(
   const mine = (await read($, activityAtom))[who]
   const path = args.file_path ?? args.notebook_path
   const file = typeof path === 'string' ? await projectFile($, path) : null
-  const short = (text: string) => (text.length > 48 ? `…${text.slice(-47)}` : text)
+  const short = (text: string) => cutStart(text, FILE_IN_SLOT)
   if (file !== null && !file.startsWith('.codeblocks/')) {
     const owner = ownerOf(map, file)
     if (owner === undefined) return
@@ -840,7 +856,7 @@ async function showWork(
   const block = runOf(tests, who)?.block ?? mine?.block
   if (block === undefined) return
   if (tool === 'Bash' && typeof args.command === 'string') {
-    return setActivity($, who, block, `running ${args.command.replace(/\s+/g, ' ').slice(0, 48)}`)
+    return setActivity($, who, block, `running ${commandShown(args.command, await $.session.root())}`)
   }
   if (tool === 'Grep' || tool === 'Glob') return setActivity($, who, block, 'searching')
 }
@@ -1353,9 +1369,9 @@ export const register: Register = on => {
       const run = runs.find(r => isWithin(r.block, feature.id))
       if (run) {
         return (
-          <Box flexDirection="column" gap="sm">
+          <Box flexDirection="column" gap="sm" width={LIVE_WIDTH}>
             <Progress label="Testing" />
-            <Text dimColor size="caption">{doing(run)}</Text>
+            <Text dimColor size="caption" maxLines={LIVE_LINES}>{doing(run)}</Text>
             <Box flexDirection="row">
               <Button key={`stop:${feature.id}`} onPress={() => stopTests($, run.block)}>
                 Stop
@@ -1393,9 +1409,9 @@ export const register: Register = on => {
 
       // Claude is in this feature now: say so, and keep the Test button in reach.
       return (
-        <Box flexDirection="column" gap="sm">
+        <Box flexDirection="column" gap="sm" width={LIVE_WIDTH}>
           <Progress label="Claude is working here" />
-          <Text dimColor size="caption">{here.text}</Text>
+          <Text dimColor size="caption" maxLines={LIVE_LINES}>{here.text}</Text>
           {test}
         </Box>
       )
@@ -1451,7 +1467,7 @@ export const register: Register = on => {
             borderColor={STATUS_COLOR[node.status]}
             paddingX="lg"
             paddingY="sm"
-            minWidth={node.depth === 1 ? 28 : 18}
+            minWidth={node.depth === 1 ? CARD_MIN : PART_MIN}
           >
             <Text weight="semibold" size={node.depth === 1 ? 'heading' : 'body'}>
               {isPicked ? '▸ ' : ''}
@@ -1462,17 +1478,23 @@ export const register: Register = on => {
               <Text dimColor> · {plural(node.files, 'file')}</Text>
             </Text>
             {node.status === 'broken' && faultsIn(node.id).length > 0 ? (
-              <Box flexDirection="column">
-                <Text size="caption" color="error">
+              <Box flexDirection="column" width={CARD_TEXT}>
+                <Text size="caption" color="error" maxLines={2}>
                   Error · {cut(faultsIn(node.id)[0]?.fault.text ?? '', FAULT_ON_CARD)}
                 </Text>
-                <Text dimColor mono size="caption">
-                  {cutStart(faultPlace(faultsIn(node.id)[0]?.fault ?? { file: '' }), FAULT_ON_CARD)}
-                  {faultsIn(node.id).length > 1 ? ` · and ${faultsIn(node.id).length - 1} more` : ''}
+                <Text dimColor mono size="caption" maxLines={1}>
+                  {cutStart(faultPlace(faultsIn(node.id)[0]?.fault ?? { file: '' }), PLACE_ON_CARD)}
                 </Text>
+                {faultsIn(node.id).length > 1 ? (
+                  <Text dimColor size="caption">and {faultsIn(node.id).length - 1} more</Text>
+                ) : null}
               </Box>
             ) : node.status === 'broken' && brokenNote(node.id) ? (
-              <Text size="caption" color="error">{cut(brokenNote(node.id) ?? '', FAULT_ON_CARD)}</Text>
+              <Box flexDirection="column" width={CARD_TEXT}>
+                <Text size="caption" color="error" maxLines={2}>
+                  {cut(brokenNote(node.id) ?? '', FAULT_ON_CARD + 8)}
+                </Text>
+              </Box>
             ) : null}
             {isNewHere(node.id) || changedIn(node.id).length > 0 ? (
               <Text size="caption" weight="semibold" color="warning">
@@ -1911,6 +1933,8 @@ export const register: Register = on => {
 
                 return (
                   <Box flexDirection="column" gap="sm">
+                    {/* The slot sits to the right of the button; only a pane too
+                        narrow for both drops it underneath. */}
                     <Box flexDirection="row" flexWrap="wrap" alignItems="center" gap="lg">
                       {card(feature)}
                       {live(feature)}

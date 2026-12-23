@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import type { FeatureMap } from '../types'
-import { computeLevel, featureIndex, findFaults, indexMap, statusOf, tally } from '../hooks/graph'
+import { commandShown, computeLevel, featureIndex, findFaults, indexMap, statusOf, tally } from '../hooks/graph'
 import { assemble, draftsFromFolders, parseDrafts } from '../hooks/mapping'
 import { analyze, readAliases } from '../hooks/scan'
 
@@ -523,6 +523,9 @@ test('testing: each press starts its own agent, shown live beside the feature, m
   // What each agent does shows on its own feature while it happens.
   await $.tool.call({ tool: 'Bash', command: 'npm test -- cart', agentId: 'agent-1' })
   expect(await labels()).toContain('Testing Cart · running npm test -- cart')
+  // An agent starts its commands by moving to the project: the line shows what runs, not where.
+  await $.tool.call({ tool: 'Bash', command: 'cd "/work/shop" && npm test -- cart', agentId: 'agent-1' })
+  expect(await labels()).toContain('Testing Cart · running npm test -- cart')
   expect(await labels()).toContain('Testing Mail · starting…')
 
   // The first records a pass: Cart turns green while Mail is still being tested.
@@ -737,6 +740,20 @@ test('keeping up: edits and new files show as changed or new, tests can be pause
   await ui.unmount()
 })
 
+test('a command is shown by what it runs: no leading change of folder, no project path, cut to a line', () => {
+  const root = '/work/my shop'
+  expect(commandShown('cd "/work/my shop" && npm test', root)).toBe('npm test')
+  expect(commandShown("cd '/work/my shop/api' ; cd jobs && pytest -q", root)).toBe('pytest -q')
+  expect(commandShown('cd /tmp\\ dir && make', root)).toBe('make')
+  expect(commandShown('npx tsc -p "/work/my shop/tsconfig.json"\n  --noEmit', root)).toBe('npx tsc -p "tsconfig.json" --noEmit')
+  expect(commandShown('ls "/work/my shop"', root)).toBe('ls "."')
+  // A command that only changes folder is shown as it is.
+  expect(commandShown('cd api', root)).toBe('cd api')
+  const long = commandShown('npx vitest run src/cart/store.test.ts src/cart/total.test.ts --reporter=dot', root)
+  expect(long.length).toBe(40)
+  expect(long.endsWith('…')).toBe(true)
+})
+
 test('errors in printed output are pinned to the project file they point at', () => {
   const files = ['src/cart/store.ts', 'src/cart/store.test.ts', 'src/lib/db.ts', 'api/jobs/mail.py']
   const root = '/work/shop'
@@ -775,6 +792,36 @@ test('errors in printed output are pinned to the project file they point at', ()
     files, root,
   )
   expect(py.map(f => [f.file, f.line])).toEqual([['api/jobs/mail.py', 7]])
+  // The error is the line after the frames, not the code a frame quotes.
+  expect(py[0]?.text).toBe('ValueError: no recipient')
+
+  // Quoted code that names an error (a comment, a raise) is never the report,
+  // and the innermost frame is the place.
+  const deep = findFaults(
+    [
+      'Traceback (most recent call last):',
+      '  File "/work/shop/api/jobs/mail.py", line 12, in <module>',
+      '    print(split(100, 0))  # deliberate ZeroDivisionError',
+      '  File "/work/shop/api/jobs/mail.py", line 5, in split',
+      '    return total / people',
+      'ZeroDivisionError: division by zero',
+    ].join('\n'),
+    files, root,
+  )
+  expect(deep.map(f => [f.file, f.line, f.text])).toEqual([['api/jobs/mail.py', 5, 'ZeroDivisionError: division by zero']])
+
+  // A numbered code frame is quoted code too.
+  const frame = findFaults(
+    [
+      'Error: no database',
+      ' ❯ src/lib/db.ts:3:9',
+      '      2|  export function connect() {',
+      "      3|    throw new TypeError('Error: unreachable')",
+      '      4|  }',
+    ].join('\n'),
+    files, root,
+  )
+  expect(frame.map(f => [f.file, f.line, f.text])).toEqual([['src/lib/db.ts', 3, 'Error: no database']])
 
   // A tool run from a sub-folder prints paths from there: one file ends so.
   expect(findFaults('jobs/mail.py:3: error: Name "x" is not defined', files, root).map(f => f.file)).toEqual(['api/jobs/mail.py'])

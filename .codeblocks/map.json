@@ -16,7 +16,7 @@
         "update_blocks tool"
       ],
       "status": "untested",
-      "statusNote": "Error catching passes its tests and worked live through the command hook (caught, told Claude, cleared on a passing run). The error line on the button, the details section and the Fix and Dismiss buttons have not been looked at live."
+      "statusNote": "Three display fixes from the user's screenshots: status text beside a button is held to a fixed width so it stays right of the button, the error on a button wraps inside the button instead of widening it, and a test's command is shown without its leading cd or the project path. 16 of 16 tests pass; "
     },
     {
       "id": "model",
@@ -27,7 +27,7 @@
         "plugins/codeblocks-pane/hooks/graph.ts"
       ],
       "status": "working",
-      "statusNote": "Suite passes 15 of 15, including findFaults on compiler, JavaScript stack, Python traceback, sub-folder path, search-result and quoted-error cases; caught and cleared a stand-in error live."
+      "statusNote": "findFaults now skips code quoted by a traceback or a numbered code frame, so the error text is the real report line and the place is the innermost frame; commandShown added. Suite passes 16 of 16."
     },
     {
       "id": "mapping",
@@ -67,7 +67,7 @@
         "plugins/codeblocks-pane/tests/pane.test.tsx"
       ],
       "status": "working",
-      "statusNote": "Two tests added for error catching; all 15 pass."
+      "statusNote": "One test added for commandShown, plus traceback and code-frame cases; all 16 pass."
     }
   ],
   "edges": [

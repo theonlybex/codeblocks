@@ -161,6 +161,18 @@
       "kind": "status",
       "by": "claude",
       "text": "Marked needs testing: Error catching passes its tests and worked live through the command hook (caught, told Claude, cleared on a passing run). The error line on the button, the details section and the Fix and Dismiss buttons have not been looked at live."
+    },
+    {
+      "at": "2026-12-23T19:26:18.120Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: On the desktop app one cell is about 17.5px at 2x: a 28-cell button is ~490px wide with ~24 cells inside its padding, and panes are often only 390-510pt wide. Text beside or inside a button must have "
+    },
+    {
+      "at": "2026-12-23T19:26:18.128Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked needs testing: Three display fixes from the user's screenshots: status text beside a button is held to a fixed width so it stays right of the button, the error on a button wraps inside the button instead of widening it, and a test's command is shown without its leading cd or the project path. 16 of 16 tests pass; "
     }
   ],
   "model": [
@@ -217,6 +229,18 @@
       "kind": "status",
       "by": "claude",
       "text": "Marked working: Suite passes 15 of 15, including findFaults on compiler, JavaScript stack, Python traceback, sub-folder path, search-result and quoted-error cases; caught and cleared a stand-in error live."
+    },
+    {
+      "at": "2026-12-23T19:26:18.132Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: A Python traceback quotes each frame's code, and that code often names an error (`raise ValueError(...)`, a comment). isQuotedCode skips those lines; without it the quoted line was taken as the error "
+    },
+    {
+      "at": "2026-12-23T19:26:18.136Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: findFaults now skips code quoted by a traceback or a numbered code frame, so the error text is the real report line and the place is the innermost frame; commandShown added. Suite passes 16 of 16."
     }
   ],
   "mapping.scan": [
@@ -358,6 +382,12 @@
       "kind": "status",
       "by": "claude",
       "text": "Marked working: Two tests added for error catching; all 15 pass."
+    },
+    {
+      "at": "2026-12-23T19:26:18.139Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: One test added for commandShown, plus traceback and code-frame cases; all 16 pass."
     }
   ],
   "mapping": [

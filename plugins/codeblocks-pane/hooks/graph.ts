@@ -456,6 +456,14 @@ function fileNamed(
   return null
 }
 
+// A line of the program quoted inside a report: the indented line under a
+// Python frame ('  File "x.py", line 3, in f'), or a row of a numbered code
+// frame ("  12 |   throw new Error(...)", with or without a ">" marker).
+const PYTHON_FRAME = /^\s+File ".*", line \d+/
+const CODE_FRAME_ROW = /^\s*(?:>\s*)?\d+\s*\|/
+const isQuotedCode = (line: string, above: string | undefined): boolean =>
+  CODE_FRAME_ROW.test(line) || (/^\s/.test(line) && above !== undefined && PYTHON_FRAME.test(above))
+
 // Reads printed output for errors that point at files of the project. Each
 // error line is pinned to the nearest file named beside it: the line itself
 // (a compiler), the frame under it (a JavaScript stack) or the frame above it
@@ -482,6 +490,10 @@ export function findFaults(
   for (let j = 0; j < lines.length; j++) {
     const here = named[j]
     const text = lines[j] as string
+    // A traceback quotes the code of each frame, and code names errors too
+    // ("raise ValueError(...)", a comment): the report is the line that
+    // follows the frames, not a line of the program.
+    if (isQuotedCode(text, lines[j - 1])) continue
     // "path:12:3: message" from a command that failed is a report in itself
     // (some compilers never say "error"), unless it calls itself less.
     const isPlaced =
@@ -522,6 +534,19 @@ export function findFaults(
   const inCode = found.filter(f => !isTestFile(f.file))
 
   return (inCode.length > 0 ? inCode : found).slice(0, FAULTS_PER_OUTPUT)
+}
+
+// A command as one short line for the pane: the part that says what runs.
+// A leading "cd <folder> &&" and the project's own path say nothing a person
+// needs, and they push the real command off the end of the line.
+export const COMMAND_SHOWN = 40
+const LEADING_CD = /^cd\s+(?:"[^"]*"|'[^']*'|(?:\\.|[^\s;&|])+)\s*(?:&&|;)\s*/
+export function commandShown(command: string, root: string, max = COMMAND_SHOWN): string {
+  let text = command.replace(/\s+/g, ' ').trim()
+  while (LEADING_CD.test(text)) text = text.replace(LEADING_CD, '')
+  if (root !== '') text = text.split(`${root}/`).join('').split(root).join('.')
+
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text
 }
 
 export const faultPlace = (fault: Pick<Fault, 'file' | 'line'>) =>
