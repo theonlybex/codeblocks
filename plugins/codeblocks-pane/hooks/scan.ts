@@ -240,6 +240,8 @@ export async function scanProject(
   $: EngineInterface,
   root: string,
   onProgress: (done: number, total: number) => Promise<unknown>,
+  // Filled with the text of each file read, for a caller that needs more than the scan.
+  sources?: Map<string, string>,
 ): Promise<Scan> {
   const all = (await listFiles($, root)).filter(isSource).sort()
   const paths = all.slice(0, MAX_FILES)
@@ -263,6 +265,7 @@ export async function scanProject(
       batch.map(async path => {
         try {
           const src = await $.fs.read(`${root}/${path}`)
+          if (src.length <= MAX_CHARS) sources?.set(path, src)
 
           return analyze(path, src.length > MAX_CHARS ? '' : src, has, aliases)
         } catch {

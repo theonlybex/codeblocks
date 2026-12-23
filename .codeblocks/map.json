@@ -7,7 +7,8 @@
       "parent": null,
       "summary": "What you see and press: feature buttons, status buttons, the log, the focus button, the slash command, and the hooks that log Claude's edits and guard a focused feature.",
       "files": [
-        "plugins/codeblocks-pane/hooks/register.tsx"
+        "plugins/codeblocks-pane/hooks/register.tsx",
+        "plugins/codeblocks-pane/hooks/leftovers.ts"
       ],
       "entrypoints": [
         "/codeblocks",
@@ -16,7 +17,8 @@
         "update_blocks tool"
       ],
       "status": "untested",
-      "statusNote": "Three display fixes from the user's screenshots: status text beside a button is held to a fixed width so it stays right of the button, the error on a button wraps inside the button instead of widening it, and a test's command is shown without its leading cd or the project path. 16 of 16 tests pass; "
+      "statusNote": "Eight additions built: ripple warning, checklist, quick check with a re-check at the end of each turn, git-measured changes, What changed here, leftovers look, growth alarm, daily report. 27 of 27 tests pass; none of the new display has been seen in the pane.",
+      "size": 3161
     },
     {
       "id": "model",
@@ -27,14 +29,16 @@
         "plugins/codeblocks-pane/hooks/graph.ts"
       ],
       "status": "working",
-      "statusNote": "findFaults now skips code quoted by a traceback or a numbered code frame, so the error text is the real report line and the place is the innermost frame; commandShown added. Suite passes 16 of 16."
+      "statusNote": "Added dependentsOf, checksTally, checklistBrief, parseNumstat, buildReport, the What changed rules, and the checklist lines of the test brief. Suite passes 27 of 27.",
+      "size": 846
     },
     {
       "id": "mapping",
       "name": "Mapping",
       "parent": null,
       "summary": "Builds the map from the code: a scan, then grouping into features.",
-      "files": []
+      "files": [],
+      "size": 0
     },
     {
       "id": "mapping.scan",
@@ -45,7 +49,8 @@
         "plugins/codeblocks-pane/hooks/scan.ts"
       ],
       "status": "working",
-      "statusNote": "It was only broken by a stand-in error for a live check of error catching; its own tests (aliases, relative imports) pass in the suite, 15 of 15."
+      "statusNote": "scanProject can now hand back the text of each file it read (used by the leftovers look); the leftovers test reads a five-file project through it and passes.",
+      "size": 334
     },
     {
       "id": "mapping.grouping",
@@ -56,7 +61,8 @@
         "plugins/codeblocks-pane/hooks/mapping.ts"
       ],
       "status": "working",
-      "statusNote": "Ran `claude plugin test plugins/codeblocks-pane` with the desktop app's claude 2.1.347: 11 pass, 0 fail. Grouping covered by 'every file lands in one block, and edges come from imports', 'a large folder is split into its sub-folders', 'with no map, one press reads the project once and Claude groups "
+      "statusNote": "Ran `claude plugin test plugins/codeblocks-pane` with the desktop app's claude 2.1.347: 11 pass, 0 fail. Grouping covered by 'every file lands in one block, and edges come from imports', 'a large folder is split into its sub-folders', 'with no map, one press reads the project once and Claude groups ",
+      "size": 340
     },
     {
       "id": "tests",
@@ -64,10 +70,12 @@
       "parent": null,
       "summary": "The plugin's own test suite.",
       "files": [
-        "plugins/codeblocks-pane/tests/pane.test.tsx"
+        "plugins/codeblocks-pane/tests/pane.test.tsx",
+        "plugins/codeblocks-pane/tests/more.test.tsx"
       ],
       "status": "working",
-      "statusNote": "One test added for commandShown, plus traceback and code-frame cases; all 16 pass."
+      "statusNote": "tests/more.test.tsx added with nine tests for the new features; with pane.test.tsx all 27 pass. Earlier failures were tests reading results before the end-of-turn work finished, and one real lost-write bug, now fixed.",
+      "size": 1684
     }
   ],
   "edges": [
@@ -139,10 +147,11 @@
     }
   ],
   "coverage": {
-    "total": 5,
-    "assigned": 5,
+    "total": 7,
+    "assigned": 7,
     "unassigned": []
   },
   "generatedAt": "2026-12-17T21:20:30.765Z",
-  "groupedBy": "model"
+  "groupedBy": "model",
+  "base": "7e541419b9a0695187431b880000940feca6460a"
 }

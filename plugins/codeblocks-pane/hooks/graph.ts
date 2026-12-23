@@ -1,6 +1,6 @@
 // Pure functions over a feature map: index it, work out each block's status,
 // and pick what one level of the map shows.
-import type { Block, Fault, FeatureMap, Status } from '../types'
+import type { Block, Check, Fault, FeatureMap, LineCount, LogEntry, Status } from '../types'
 
 export type Index = {
   byId: Map<string, Block>
@@ -354,6 +354,9 @@ export function testBrief(map: FeatureMap, idx: Index, id: string, guide: string
     ...parts.flatMap(p => [
       `- ${p.name} (\`${p.id}\`)`,
       ...p.files.slice(0, 40).map(f => `    ${f}`),
+      ...(p.checks?.length
+        ? ['    Checklist, each to be checked and reported:', ...p.checks.map((c, i) => `      ${i + 1}. ${c.text}`)]
+        : []),
     ]),
     ...(entry.length ? ['', `Entrypoints: ${entry.join(', ')}`] : []),
     ...(guide.trim() ? ['', 'How this project is tested (from .codeblocks/notes/testing.md):', guide.trim().slice(0, 3000)] : []),
@@ -362,10 +365,11 @@ export function testBrief(map: FeatureMap, idx: Index, id: string, guide: string
     '1. Open the files with the Read tool: the notes kept for this feature arrive with the first file, and may already say how it is tested.',
     '2. Find how to prove it works: existing tests that cover these files, the project\'s test command, or failing those, running the feature itself.',
     '3. Run that and read the output.',
-    '4. Record the result with the tool `mcp__codeblocks-pane__update_blocks` (if it is not loaded, load it first with ToolSearch, query `select:mcp__codeblocks-pane__update_blocks`): one update per part id above, each with a `status` and a one-line `note` naming what you ran and what it showed. Put the command that tests it in `learned`, so the next test is quicker.',
+    '4. Record the result with the tool `mcp__codeblocks-pane__update_blocks` (if it is not loaded, load it first with ToolSearch, query `select:mcp__codeblocks-pane__update_blocks`): one update per part id above, each with a `status` and a one-line `note` naming what you ran and what it showed. For a part with a checklist add `checked`: one entry per check, `{ "check": <its number>, "passed": true or false, "note": "what showed it" }`. When one shell command, run from the project root, exits 0 only if this part works, put it in `command`: CodeBlocks runs it again by itself after later changes, with no agent.',
     '',
     'Rules:',
     '- "working" only when you ran something and saw it pass. Reading the code and judging it right is not a test.',
+    '- A part with a checklist is "working" only when every check passed. A check you could not verify is not passed: leave it out of `checked` and say why in the note.',
     '- "broken" when a test fails or the feature errors: the note carries the command and the error.',
     '- If nothing can be run (no tests, no way to start it), record "untested" with a note that begins "Could not test:" and says why. Do not guess a colour.',
     '- Do not change the feature\'s code, and do not fix what fails: report it. Do not edit any file in the project.',
@@ -534,6 +538,270 @@ export function findFaults(
   const inCode = found.filter(f => !isTestFile(f.file))
 
   return (inCode.length > 0 ? inCode : found).slice(0, FAULTS_PER_OUTPUT)
+}
+
+// ---- Report ----------------------------------------------------------------
+// One page for a day: what was asked for and what it touched, what changed
+// state, and where every feature stands. It is put together from the log the
+// plugin keeps anyway, so it costs no model call and is never out of date.
+
+const two = (n: number) => String(n).padStart(2, '0')
+const MONTH = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+// The day a moment falls on, where the person is: "2026-12-23".
+export function dayOf(at: string | number): string {
+  const d = new Date(at)
+
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`
+}
+export const dayLabel = (day: string): string => {
+  const [, m, d] = day.split('-').map(Number)
+
+  return `${d} ${MONTH[(m ?? 1) - 1] ?? ''}`
+}
+
+const REPORT_TASK_CHARS = 140
+const REPORT_FILES = 6
+
+// The report for one day, as markdown. Empty when nothing was logged that day.
+export function buildReport(map: FeatureMap, log: Record<string, LogEntry[]>, day: string): string {
+  const idx = indexMap(map)
+  const nameOf = (id: string) => idx.byId.get(id)?.name ?? id
+  const entries = Object.entries(log)
+    .flatMap(([id, list]) => list.filter(e => dayOf(e.at) === day).map(e => ({ id, ...e })))
+    .sort((a, b) => a.at.localeCompare(b.at))
+  if (entries.length === 0) return ''
+  const clock = (at: string) => {
+    const d = new Date(at)
+
+    return `${two(d.getHours())}:${two(d.getMinutes())}`
+  }
+
+  // What was asked for, and the files each request touched, by feature.
+  const byTask = new Map<string, Map<string, Map<string, number>>>()
+  for (const e of entries) {
+    if (e.kind !== 'edit' || !e.file) continue
+    const task = (e.task ?? '').trim().replace(/\s+/g, ' ')
+    const features = byTask.get(task) ?? new Map<string, Map<string, number>>()
+    const files = features.get(e.id) ?? new Map<string, number>()
+    files.set(e.file, (files.get(e.file) ?? 0) + (e.count ?? 1))
+    features.set(e.id, files)
+    byTask.set(task, features)
+  }
+  const done = [...byTask].flatMap(([task, features]) => [
+    `- **${task === '' ? 'Edits with no request noted' : task.length > REPORT_TASK_CHARS ? `${task.slice(0, REPORT_TASK_CHARS - 1)}…` : task}**`,
+    ...[...features].map(([id, files]) => {
+      const list = [...files].slice(0, REPORT_FILES).map(([f, n]) => (n > 1 ? `${f} ×${n}` : f))
+      const more = files.size > REPORT_FILES ? ` and ${files.size - REPORT_FILES} more` : ''
+
+      return `  - ${nameOf(id)}: ${list.join(', ')}${more}`
+    }),
+  ])
+
+  // What changed state, in the order it happened.
+  const turns = entries
+    .filter(e => e.kind === 'status' || e.kind === 'error' || e.kind === 'check')
+    .map(e => `- ${clock(e.at)} · ${nameOf(e.id)} · ${e.kind === 'error' ? `Error caught: ${e.text}` : e.text}`)
+
+  // Where each feature stands, in the order the pane shows them.
+  const top = map.blocks.filter(b => (b.parent ?? null) === null)
+  const insideOf = (id: string) =>
+    idx.subtree(id).map(x => idx.byId.get(x)).filter((b): b is Block => b !== undefined)
+  const stands = PANE_GROUPS.flatMap(group => {
+    const here = top.filter(b => {
+      const all = insideOf(b.id)
+
+      return paneGroup(statusOf(idx, idx.subtree(b.id)), all.some(x => x.isNew || (x.changed?.length ?? 0) > 0)) === group
+    })
+    if (here.length === 0) return []
+    const title = { fresh: 'New and changed', broken: 'Broken', untested: 'Needs testing', working: 'Working' }[group]
+
+    return [
+      `- **${title} (${here.length}):** ${here
+        .map(b => {
+          const all = insideOf(b.id)
+          const lines = linesShown(sumLines(all.flatMap(x => Object.values(x.lines ?? {}))))
+          const why = all.find(x => x.status === 'broken')
+          const detail =
+            group === 'fresh'
+              ? [all.some(x => x.isNew) ? 'new' : '', lines].filter(Boolean).join(', ')
+              : group === 'broken'
+                ? (why?.error?.text ?? why?.statusNote ?? '')
+                : ''
+
+          return detail ? `${b.name} (${detail.slice(0, 120)})` : b.name
+        })
+        .join(', ')}`,
+    ]
+  })
+  const affected = map.blocks.filter(b => (b.ripple?.length ?? 0) > 0)
+  const count = (n: number, one: string, many: string) => (n === 0 ? '' : `${n} ${n === 1 ? one : many}`)
+  const leftovers = [
+    count(map.blocks.reduce((n, b) => n + (b.unused?.length ?? 0), 0), 'unused file', 'unused files'),
+    count(map.blocks.reduce((n, b) => n + (b.unfinished?.length ?? 0), 0), 'unfinished line', 'unfinished lines'),
+    count(new Set(map.blocks.flatMap(b => (b.copies ?? []).map(c => [c.file, c.other].sort().join(' ')))).size, 'copy', 'copies'),
+  ].filter(Boolean)
+
+  return [
+    `# ${map.project}: ${dayLabel(day)}`,
+    '',
+    '## What was done',
+    ...(done.length > 0 ? done : ['Nothing was edited.']),
+    '',
+    '## What changed state',
+    ...(turns.length > 0 ? turns : ['Nothing was tested, and no error was caught.']),
+    '',
+    '## Where it stands',
+    ...stands,
+    ...(affected.length > 0
+      ? [`- **May be affected (${affected.length}):** ${affected.map(b => `${b.name} (by ${(b.ripple ?? []).map(nameOf).join(', ')})`).join(', ')}`]
+      : []),
+    ...(leftovers.length > 0 ? [`- **Leftovers:** ${leftovers.join(', ')}`] : []),
+    '',
+  ].join('\n')
+}
+
+// ---- What changed ----------------------------------------------------------
+
+export const EXPLAIN_RULES = [
+  'You tell the owner of a software project what changed in one feature of it. They did not write the change and will not read the code.',
+  'From the changes you are given, answer in at most five short bullet lines. Plain words. No headings, no code blocks, no file-by-file list.',
+  'Say what was added, what was removed or changed in behaviour, and anything that looks unfinished (a stub, a TODO, code nothing calls), risky, or unrelated to this feature. If nothing looks off, say so in one line.',
+  'Say only what the changes show. Where you are shown a whole file and not a diff, say what the file does, and do not guess what it replaced.',
+].join('\n')
+
+// The question, with the feature's name in front of the changes themselves.
+export const explainPrompt = (block: Block, changes: string): string =>
+  [`Feature: ${block.name}${block.summary ? ` (${block.summary})` : ''}`, '', changes].join('\n')
+
+// ---- Checklist -------------------------------------------------------------
+
+export const CHECKS_MAX = 8
+// A check counts only while the code it was made on still stands.
+export const checksTally = (checks: Check[]) => ({
+  total: checks.length,
+  passed: checks.filter(c => c.state === 'passed' && !c.stale).length,
+  failed: checks.filter(c => c.state === 'failed' && !c.stale).length,
+})
+export const checkWord = (c: Check) =>
+  c.stale || !c.state ? 'not checked' : c.state === 'passed' ? 'passed' : 'failed'
+
+// What Claude is asked when someone presses "Have Claude write the checklist".
+export function checklistBrief(idx: Index, id: string): string {
+  const block = idx.byId.get(id)
+  const parts = idx
+    .subtree(id)
+    .map(x => idx.byId.get(x))
+    .filter((b): b is Block => b !== undefined && b.files.length > 0)
+
+  return [
+    `Write the checklist for the feature "${block?.name ?? id}" (\`${id}\`) on the CodeBlocks map.`,
+    '',
+    'A checklist is 3 to 5 checks that must all hold for the feature to count as working. Each is one short sentence in plain words, about what the feature does for the person using it, and something a test or a command can show. Not how the code is built.',
+    '',
+    parts.length > 1 ? 'Write one checklist for each of these parts:' : 'The feature:',
+    ...parts.flatMap(p => [`- ${p.name} (\`${p.id}\`)`, ...p.files.slice(0, 20).map(f => `    ${f}`)]),
+    '',
+    'Read the files first. Then save each checklist with the tool `mcp__codeblocks-pane__update_blocks` (if it is not loaded, load it with ToolSearch, query `select:mcp__codeblocks-pane__update_blocks`): `{ "block": "<part id>", "checks": ["...", "..."] }`.',
+    'Do not change any code, and do not mark anything as tested: a test does that.',
+  ].join('\n')
+}
+
+// ---- Ripple ----------------------------------------------------------------
+
+// The blocks that rely on any of `ids` directly: a change there may reach
+// them. An edge runs from the block that imports to the block it imports.
+export function dependentsOf(map: FeatureMap, ids: string[]): string[] {
+  const changed = new Set(ids)
+
+  return [...new Set(map.edges.filter(e => changed.has(e.to) && !changed.has(e.from)).map(e => e.from))]
+}
+
+// Where a feature sits in the pane. What is broken needs fixing whatever else
+// is true of it; after that, what was added or edited since someone last
+// looked comes before the rest, and what works comes last.
+export type PaneGroup = 'fresh' | Status
+export const PANE_GROUPS: PaneGroup[] = ['fresh', 'broken', 'untested', 'working']
+export const paneGroup = (status: Status, isFresh: boolean): PaneGroup =>
+  status === 'broken' ? 'broken' : isFresh ? 'fresh' : status
+
+// Lines added and removed between two versions of a file, as a diff counts
+// them. `before` is null for a file that did not exist.
+const LCS_MAX_CELLS = 1_000_000
+const linesOf = (text: string): string[] => {
+  if (text === '') return []
+  const lines = text.split('\n')
+  if (lines[lines.length - 1] === '') lines.pop()
+
+  return lines
+}
+// The longest run of lines two lists share, in order.
+function sharedInOrder(a: string[], b: string[]): number {
+  let prev = new Array<number>(b.length + 1).fill(0)
+  for (const line of a) {
+    const row = new Array<number>(b.length + 1).fill(0)
+    for (let j = 0; j < b.length; j++) {
+      row[j + 1] = line === b[j] ? (prev[j] ?? 0) + 1 : Math.max(prev[j + 1] ?? 0, row[j] ?? 0)
+    }
+    prev = row
+  }
+
+  return prev[b.length] ?? 0
+}
+// For a rewrite too large to line up: the lines both hold, in any order.
+function sharedAnyOrder(a: string[], b: string[]): number {
+  const left = new Map<string, number>()
+  for (const line of a) left.set(line, (left.get(line) ?? 0) + 1)
+  let shared = 0
+  for (const line of b) {
+    const n = left.get(line) ?? 0
+    if (n > 0) {
+      left.set(line, n - 1)
+      shared++
+    }
+  }
+
+  return shared
+}
+export function lineDelta(before: string | null, after: string): LineCount {
+  const a = before === null ? [] : linesOf(before)
+  const b = linesOf(after)
+  let start = 0
+  while (start < a.length && start < b.length && a[start] === b[start]) start++
+  let endA = a.length
+  let endB = b.length
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--
+    endB--
+  }
+  const x = a.slice(start, endA)
+  const y = b.slice(start, endB)
+  const shared = x.length * y.length <= LCS_MAX_CELLS ? sharedInOrder(x, y) : sharedAnyOrder(x, y)
+
+  return { added: y.length - shared, removed: x.length - shared }
+}
+
+// `git diff --numstat` as counts by file. A binary file has no line count
+// and is left out; anything that is not a numstat line is ignored.
+export function parseNumstat(text: string): Map<string, LineCount> {
+  const counts = new Map<string, LineCount>()
+  for (const line of text.split('\n')) {
+    const m = /^(\d+)\t(\d+)\t(.+)$/.exec(line)
+    if (m) counts.set(m[3] as string, { added: Number(m[1]), removed: Number(m[2]) })
+  }
+
+  return counts
+}
+
+export const sumLines = (counts: LineCount[]): LineCount =>
+  counts.reduce((sum, c) => ({ added: sum.added + c.added, removed: sum.removed + c.removed }), { added: 0, removed: 0 })
+
+// "+12 −3 lines": said with a sign and a word, so it reads without colour.
+export function linesShown(count: LineCount): string {
+  const parts = [count.added > 0 ? `+${count.added}` : '', count.removed > 0 ? `−${count.removed}` : ''].filter(Boolean)
+  if (parts.length === 0) return ''
+  const isOne = count.added + count.removed === 1
+
+  return `${parts.join(' ')} ${isOne ? 'line' : 'lines'}`
 }
 
 // A command as one short line for the pane: the part that says what runs.

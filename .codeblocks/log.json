@@ -173,6 +173,48 @@
       "kind": "status",
       "by": "claude",
       "text": "Marked needs testing: Three display fixes from the user's screenshots: status text beside a button is held to a fixed width so it stays right of the button, the error on a button wraps inside the button instead of widening it, and a test's command is shown without its leading cd or the project path. 16 of 16 tests pass; "
+    },
+    {
+      "at": "2026-12-23T22:35:19.619Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: Line counts live on the block as `lines: { file: {added, removed} }`, summed over Claude's edits since the feature was last tested or marked as seen (markSeen drops them with `changed`). The tool.call"
+    },
+    {
+      "at": "2026-12-23T22:35:19.628Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked needs testing: Groups are now New and changed, Broken, Needs testing, Working. Each new or changed feature shows lines added and removed, the first group shows the total, and details list a count per file. Edits are counted by reading the file before and after the tool runs. 18 of 18 tests pass; not yet seen in th"
+    },
+    {
+      "at": "2026-12-23T23:00:17.310Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: Two writers to the map at the same moment lose one write: `update` reads, then writes, with awaits between. Quick check results are therefore applied one at a time (`inTurn` in quickCheck). Work at th"
+    },
+    {
+      "at": "2026-12-23T23:00:17.315Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked needs testing: Eight additions built: ripple warning, checklist, quick check with a re-check at the end of each turn, git-measured changes, What changed here, leftovers look, growth alarm, daily report. 27 of 27 tests pass; none of the new display has been seen in the pane."
+    },
+    {
+      "at": "2026-12-23T23:00:17.322Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: Saved check commands run by themselves only if listed in `$.store` under `trusted` as `<root>\\n<command>`, which lives outside the project. A proof in map.json alone never auto-runs: that keeps a clon"
+    },
+    {
+      "at": "2026-12-23T23:03:51.989Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: stubsIn (hooks/leftovers.ts) counts TODO, FIXME and XXX only in capitals and after a comment marker, and \"not implemented\" only when raised, thrown or in a comment. A case-insensitive match flagged `c"
+    },
+    {
+      "at": "2026-12-23T23:03:51.991Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Before release, the first live look over this project flagged a variable named `todo` as unfinished code. A marker now counts only in capitals and in a comment, and test files are not searched. 27 of 27 tests pass."
     }
   ],
   "model": [
@@ -241,6 +283,18 @@
       "kind": "status",
       "by": "claude",
       "text": "Marked working: findFaults now skips code quoted by a traceback or a numbered code frame, so the error text is the real report line and the place is the innermost frame; commandShown added. Suite passes 16 of 16."
+    },
+    {
+      "at": "2026-12-23T22:35:19.633Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: Added paneGroup (broken first, then new or changed, then the status), lineDelta (prefix and suffix trimmed, then longest common run of lines) and linesShown. Suite passes 18 of 18."
+    },
+    {
+      "at": "2026-12-23T23:00:17.327Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: Added dependentsOf, checksTally, checklistBrief, parseNumstat, buildReport, the What changed rules, and the checklist lines of the test brief. Suite passes 27 of 27."
     }
   ],
   "mapping.scan": [
@@ -300,6 +354,12 @@
       "kind": "status",
       "by": "claude",
       "text": "Marked working: It was only broken by a stand-in error for a live check of error catching; its own tests (aliases, relative imports) pass in the suite, 15 of 15."
+    },
+    {
+      "at": "2026-12-23T23:00:17.331Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: scanProject can now hand back the text of each file it read (used by the leftovers look); the leftovers test reads a five-file project through it and passes."
     }
   ],
   "mapping.grouping": [
@@ -388,6 +448,59 @@
       "kind": "status",
       "by": "claude",
       "text": "Marked working: One test added for commandShown, plus traceback and code-frame cases; all 16 pass."
+    },
+    {
+      "at": "2026-12-23T22:34:33.811Z",
+      "kind": "error",
+      "by": "claude",
+      "text": "AssertionError: expect(received).toEqual() (plugins/codeblocks-pane/tests/pane.test.tsx)",
+      "file": "plugins/codeblocks-pane/tests/pane.test.tsx"
+    },
+    {
+      "at": "2026-12-23T22:35:19.637Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: Two tests added (line counting and group rules; the new group order in the pane). The earlier failure was the new test reading the saved map before the save finished; reordered, all 18 pass."
+    },
+    {
+      "at": "2026-12-23T22:48:34.182Z",
+      "kind": "error",
+      "by": "claude",
+      "text": "AssertionError: expect(received).toBeDefined() (plugins/codeblocks-pane/tests/pane.test.tsx)",
+      "file": "plugins/codeblocks-pane/tests/pane.test.tsx"
+    },
+    {
+      "at": "2026-12-23T22:52:22.956Z",
+      "kind": "error",
+      "by": "claude",
+      "text": "AssertionError: expect(received).toEqual() (plugins/codeblocks-pane/tests/pane.test.tsx)",
+      "file": "plugins/codeblocks-pane/tests/pane.test.tsx"
+    },
+    {
+      "at": "2026-12-23T22:52:39.037Z",
+      "kind": "error",
+      "by": "claude",
+      "text": "AssertionError: expect(received).toContain() (plugins/codeblocks-pane/tests/pane.test.tsx)",
+      "file": "plugins/codeblocks-pane/tests/pane.test.tsx"
+    },
+    {
+      "at": "2026-12-23T22:57:23.638Z",
+      "kind": "error",
+      "by": "claude",
+      "text": "AssertionError: expect(received).toBe() (plugins/codeblocks-pane/tests/pane.test.tsx)",
+      "file": "plugins/codeblocks-pane/tests/pane.test.tsx"
+    },
+    {
+      "at": "2026-12-23T23:00:17.335Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: Work at the end of a turn runs beside the turn, so a test must wait for what it leaves: `until(settle, () => condition)` in more.test.tsx redraws the pane until the condition holds."
+    },
+    {
+      "at": "2026-12-23T23:00:17.338Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: tests/more.test.tsx added with nine tests for the new features; with pane.test.tsx all 27 pass. Earlier failures were tests reading results before the end-of-turn work finished, and one real lost-write bug, now fixed."
     }
   ],
   "mapping": [

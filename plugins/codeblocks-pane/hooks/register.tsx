@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Activity, Block, Fault, FeatureMap, Job, LogEntry, Nav, Release, Status, TestRun, Tests } from '../types'
+import type { Activity, Block, Check, Fault, FeatureMap, Job, LineCount, LogEntry, Nav, Quick, Release, Status, TestRun, Tests } from '../types'
 import {
   FAULTS_PER_OUTPUT,
   LOOKS_ONLY,
@@ -12,20 +12,37 @@ import {
   arrivalNote,
   connectionsOf,
   commandShown,
+  checklistBrief,
+  CHECKS_MAX,
+  checksTally,
+  checkWord,
+  buildReport,
   contextPack,
+  dayLabel,
+  dayOf,
+  dependentsOf,
+  EXPLAIN_RULES,
+  explainPrompt,
   faultPlace,
   featureIndex,
   findFaults,
   fixBrief,
   indexMap,
+  lineDelta,
+  linesShown,
   noteFile,
   outsideFocus,
+  PANE_GROUPS,
+  paneGroup,
+  parseNumstat,
   statusOf,
+  sumLines,
   testBrief,
 } from './graph'
-import type { MapNode } from './graph'
+import type { MapNode, PaneGroup } from './graph'
+import { cleanupBrief, growthOf, withLeftovers } from './leftovers'
 import { buildMap } from './mapping'
-import { listSourceFiles } from './scan'
+import { listSourceFiles, scanProject } from './scan'
 
 const PANE = 'codeblocks'
 const TITLE = 'CodeBlocks'
@@ -33,6 +50,7 @@ const COMMAND = 'codeblocks'
 const MAP_FILE = '.codeblocks/map.json'
 const LOG_FILE = '.codeblocks/log.json'
 const FOCUS_FILE = '.codeblocks/focus.json'
+const REPORTS_DIR = '.codeblocks/reports'
 const FILE_CAP = 24
 const LOG_SHOWN = 10
 const LOG_KEPT = 200
@@ -77,11 +95,36 @@ const EXCERPT_SHOWN = 10
 const UPDATE_COMMAND =
   'claude plugin marketplace update codeblocks && claude plugin update codeblocks-pane@codeblocks'
 const STATUSES: Status[] = ['working', 'untested', 'broken']
-const GROUP_TITLE: Record<Status, string> = {
-  working: 'Working',
-  untested: 'Needs testing',
+const GROUP_TITLE: Record<PaneGroup, string> = {
+  fresh: 'New and changed',
   broken: 'Broken',
+  untested: 'Needs testing',
+  working: 'Working',
 }
+const GROUP_EMPTY: Record<PaneGroup, string> = {
+  fresh: 'Nothing new or changed since you last looked.',
+  broken: 'Nothing here.',
+  untested: 'Nothing here.',
+  working: 'Nothing here.',
+}
+// The dot of the first group: not a status, so not one of the status colours.
+const FRESH_COLOR = '#3b82f6'
+const GROUP_COLOR: Record<PaneGroup, string> = { ...STATUS_COLOR, fresh: FRESH_COLOR }
+// Leftovers of each kind listed in a feature's details.
+const LEFTOVERS_SHOWN = 8
+// How much of a feature's changes Claude is given to put into words.
+const EXPLAIN_MAX_CHARS = 24_000
+const EXPLAIN_FILE_CHARS = 6_000
+const EXPLAIN_FILES = 30
+// A saved check command: one line, no longer than this.
+const PROOF_MAX_CHARS = 300
+// Saved commands run by the plugin itself: how many at once, and for how long.
+const QUICK_AT_ONCE = 3
+const QUICK_TIMEOUT_MS = 180_000
+// A file larger than this is not read to count its lines.
+const COUNT_MAX_CHARS = 400_000
+// New files found on disk whose lines are counted in one pass.
+const COUNT_MAX_FILES = 200
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 type Log = Record<string, LogEntry[]>
@@ -133,6 +176,19 @@ const testsAtom = atom({ plugin: 'codeblocks-pane', key: 'tests' } as const, NO_
 const runOf = (tests: Tests, who: unknown): TestRun | undefined =>
   tests.running.find(r => r.agentId !== '' && r.agentId === who)
 const releaseAtom = atom({ plugin: 'codeblocks-pane', key: 'release' } as const, null as Release)
+const NO_QUICK: Record<string, Quick> = {}
+const quickAtom = atom({ plugin: 'codeblocks-pane', key: 'quick' } as const, NO_QUICK, { shape: 'quick-1' })
+const NONE_TOUCHED: string[] = []
+const touchedAtom = atom({ plugin: 'codeblocks-pane', key: 'touched' } as const, NONE_TOUCHED)
+const NONE_TRUSTED: string[] = []
+const trustedAtom = atom({ plugin: 'codeblocks-pane', key: 'trusted' } as const, NONE_TRUSTED)
+const NOT_BUSY = { explaining: [] as string[], isLooking: false, lookedAt: '', reportDay: '' }
+const busyAtom = atom({ plugin: 'codeblocks-pane', key: 'busy' } as const, NOT_BUSY, { shape: 'busy-1' })
+const reportAtom = atom(
+  { plugin: 'codeblocks-pane', key: 'report' } as const,
+  null as { day: string; text: string } | null,
+  { shape: 'report-1' },
+)
 
 const isBusy = (job: Job) => job.phase !== 'idle' && job.phase !== 'error'
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
@@ -241,6 +297,13 @@ async function addLog($: EngineInterface, blockId: string, entry: LogEntry): Pro
 }
 
 // Sets the status of a block and everything inside it, and logs it.
+// Changes blocks on the map, and saves it.
+async function editBlocks($: EngineInterface, change: (b: Block) => Block): Promise<void> {
+  await update($, mapAtom, cur => cur && { ...cur, blocks: cur.blocks.map(change) })
+  const saved = await read($, mapAtom)
+  if (saved) await save($, MAP_FILE, saved)
+}
+
 async function setStatus(
   $: EngineInterface,
   blockId: string,
@@ -257,8 +320,9 @@ async function setStatus(
       ...cur,
       blocks: cur.blocks.map(b => {
         if (!inside.has(b.id)) return b
-        // A verdict from a person or a test replaces a caught error.
-        const { error: _error, ...rest } = b
+        // A verdict from a person or a test replaces a caught error, and
+        // answers "may be affected": it was looked at after the change.
+        const { error: _error, ripple: _ripple, ...rest } = b
 
         return { ...rest, status, statusNote: note }
       }),
@@ -488,8 +552,29 @@ async function arrive($: EngineInterface, path: string, who: string): Promise<st
   return handed.join('\n\n')
 }
 
+const NO_LINES: LineCount = { added: 0, removed: 0 }
+
+// A file's text for counting lines: null when there is no such file, and
+// undefined when it cannot be told (unreadable, or too large to be worth it).
+async function textOf($: EngineInterface, path: string): Promise<string | null | undefined> {
+  try {
+    const full = path.startsWith('/') ? path : `${await $.session.root()}/${path}`
+    if (!(await $.fs.exists(full))) return null
+    const text = await $.fs.read(full)
+
+    return text.length > COUNT_MAX_CHARS ? undefined : text
+  } catch {
+    return undefined
+  }
+}
+
 // An edit Claude just made: find the block that owns the file and log it.
-async function noteEdit($: EngineInterface, path: string, who: string): Promise<void> {
+async function noteEdit(
+  $: EngineInterface,
+  path: string,
+  who: string,
+  delta?: LineCount,
+): Promise<void> {
   const map = await read($, mapAtom)
   const file = map ? await projectFile($, path) : null
   if (!map || file === null || file.startsWith('.codeblocks/')) return
@@ -504,20 +589,32 @@ async function noteEdit($: EngineInterface, path: string, who: string): Promise<
   // A file the map has never seen is a new one: it joins the block.
   if (!isTester) {
     const isKnown = map.blocks.some(b => b.files.includes(file))
+    // What relies on this feature and was green may be affected by the change.
+    const reach = new Set(dependentsOf(map, [owner]))
     await update($, mapAtom, cur =>
       cur && {
         ...cur,
-        blocks: cur.blocks.map(b =>
-          b.id === owner
-            ? {
-                ...b,
-                files: isKnown ? b.files : [...b.files, file],
-                changed: [...new Set([...(b.changed ?? []), file])].slice(-CHANGED_KEPT),
-              }
-            : b,
-        ),
+        blocks: cur.blocks.map(b => {
+          if (b.id !== owner) {
+            return reach.has(b.id) && b.status === 'working'
+              ? { ...b, ripple: [...new Set([...(b.ripple ?? []), owner])] }
+              : b
+          }
+          // What was said about the code before this edit no longer holds:
+          // the checks are unchecked again, and the summary of changes is old.
+          const { changeNote: _note, ...rest } = b
+
+          return {
+            ...rest,
+            files: isKnown ? b.files : [...b.files, file],
+            changed: [...new Set([...(b.changed ?? []), file])].slice(-CHANGED_KEPT),
+            ...(delta ? { lines: { ...b.lines, [file]: sumLines([b.lines?.[file] ?? NO_LINES, delta]) } } : {}),
+            ...(b.checks ? { checks: b.checks.map(c => (c.state ? { ...c, stale: true } : c)) } : {}),
+          }
+        }),
       },
     )
+    await update($, touchedAtom, list => (list.includes(owner) ? list : [...list, owner]))
     const saved = await read($, mapAtom)
     if (saved) await save($, MAP_FILE, saved)
   }
@@ -565,19 +662,277 @@ async function setFocus($: EngineInterface, blockId: string | null): Promise<voi
   }
 }
 
+// ---- Git ---------------------------------------------------------------------
+// In a git project, "changed since you last looked" is measured, not only
+// noted as Claude edits: the project as it stood then is kept as a tree, and
+// compared with the project as it stands now. That counts edits made by hand
+// or by a script too, and counts a line rewritten three times once.
+
+const TREE = /^[0-9a-f]{40,64}$/
+// Different moments features were last looked at that are compared in one pass.
+const BASES_MAX = 40
+// A tree of every file git does not ignore, as it is on disk now. It is built
+// in an index of its own: the project's index, its stash and its files are
+// not touched.
+const SNAPSHOT =
+  'd=$(git rev-parse --git-dir) && { cp "$d/index" "$d/codeblocks.index" 2>/dev/null; ' +
+  'GIT_INDEX_FILE="$d/codeblocks.index" git add -A . && GIT_INDEX_FILE="$d/codeblocks.index" git write-tree; }'
+async function snapshot($: EngineInterface): Promise<string | undefined> {
+  try {
+    const ran = await $.process.run(['sh', '-c', SNAPSHOT], { cwd: await $.session.root(), timeoutMs: 60_000 })
+    const tree = ran.exitCode === 0 ? ran.stdout.trim() : ''
+
+    return TREE.test(tree) ? tree : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// Brings each block's changed files and line counts in step with git. A file
+// that differs from the block's base is changed, with the lines the diff
+// counts; one that no longer differs is not.
+async function syncGit($: EngineInterface): Promise<void> {
+  const map = await read($, mapAtom)
+  if (!map) return
+  const now = await snapshot($)
+  if (now === undefined) return
+  if (map.base === undefined) {
+    // The first look: from here on, changes are measured.
+    const first: FeatureMap = { ...map, base: now }
+    await update($, mapAtom, () => first)
+    await save($, MAP_FILE, first)
+
+    return
+  }
+  const root = await $.session.root()
+  const baseOf = (b: Block) => b.base ?? (map.base as string)
+  const diffs = new Map<string, Map<string, LineCount> | null>()
+  for (const base of [...new Set(map.blocks.map(baseOf))].slice(0, BASES_MAX)) {
+    if (base === now) {
+      diffs.set(base, new Map())
+      continue
+    }
+    try {
+      const ran = await $.process.run(
+        ['git', 'diff', '--numstat', '--no-renames', '--relative', base, now, '--'],
+        { cwd: root, timeoutMs: 30_000 },
+      )
+      // A base git no longer holds cannot be compared with.
+      diffs.set(base, ran.exitCode === 0 ? parseNumstat(ran.stdout) : null)
+    } catch {
+      diffs.set(base, null)
+    }
+  }
+  const fresh: { id: string; file: string }[] = []
+  let isDifferent = false
+  const blocks = map.blocks.map(b => {
+    const diff = diffs.get(baseOf(b))
+    if (diff === undefined) return b
+    // Its base is gone: start again from now, and keep what was noted.
+    if (diff === null) {
+      isDifferent = true
+
+      return { ...b, base: now }
+    }
+    const changed = b.files.filter(f => diff.has(f))
+    const before = new Set(b.changed ?? [])
+    const lines = Object.fromEntries(changed.map(f => [f, diff.get(f) as LineCount]))
+    const isSame =
+      changed.length === before.size &&
+      changed.every(f => before.has(f) && b.lines?.[f]?.added === lines[f]?.added && b.lines?.[f]?.removed === lines[f]?.removed)
+    if (isSame) return b
+    isDifferent = true
+    for (const file of changed) if (!before.has(file)) fresh.push({ id: b.id, file })
+    const { changed: _changed, lines: _lines, ...rest } = b
+
+    return changed.length > 0 ? { ...rest, changed: changed.slice(-CHANGED_KEPT), lines } : rest
+  })
+  if (!isDifferent) return
+  // What changed outside Claude's edits counts like an edit: a green feature
+  // needs a test again, and what relies on it may be affected.
+  const hit = [...new Set(fresh.map(f => f.id))]
+  const reach = new Set(dependentsOf(map, hit))
+  const next: FeatureMap = {
+    ...map,
+    blocks: blocks.map(b =>
+      reach.has(b.id) && b.status === 'working' && !hit.includes(b.id)
+        ? { ...b, ripple: [...new Set([...(b.ripple ?? []), ...hit.filter(id => map.edges.some(e => e.from === b.id && e.to === id))])] }
+        : b,
+    ),
+  }
+  await update($, mapAtom, () => next)
+  await save($, MAP_FILE, next)
+  for (const id of hit) {
+    const b = next.blocks.find(x => x.id === id)
+    if (b?.status === 'working') {
+      await setStatus($, id, 'untested', 'you', `changed since it was tested (${fresh.find(f => f.id === id)?.file})`)
+    }
+  }
+  if (hit.length > 0) await update($, touchedAtom, list => [...new Set([...list, ...hit])])
+}
+
+// ---- Report ------------------------------------------------------------------
+
+// Writes today's report to its file, if anything was logged today. The file
+// is rewritten at the end of every turn, so the last one of a day is how the
+// day ended.
+async function writeReport($: EngineInterface): Promise<{ day: string; text: string } | null> {
+  const map = await read($, mapAtom)
+  if (!map) return null
+  const day = dayOf(Date.now())
+  const text = buildReport(map, await read($, logAtom), day)
+  if (text === '') return null
+  await saveText($, `${REPORTS_DIR}/${day}.md`, text)
+  await $.store.set(`report-day:${await $.session.root()}`, day).catch(() => undefined)
+
+  return { day, text }
+}
+
+// Shows a report in the pane: the given day's, or today's, or failing that
+// the last one written.
+async function openReport($: EngineInterface, wanted?: string): Promise<void> {
+  const root = await $.session.root()
+  const today = wanted === undefined ? await writeReport($) : null
+  let shown = today
+  if (!shown) {
+    const day = wanted ?? (await $.store.get(`report-day:${root}`).catch(() => undefined))
+    if (typeof day === 'string') {
+      const text = await $.fs.read(`${root}/${REPORTS_DIR}/${day}.md`).catch(() => '')
+      if (text !== '') shown = { day, text }
+    }
+  }
+  if (!shown) {
+    $.ui.toast('CodeBlocks: nothing to report yet. The report is written from what Claude does in this project.')
+
+    return
+  }
+  const report = shown
+  await update($, reportAtom, () => report)
+  await update($, busyAtom, b => ({ ...b, reportDay: '' }))
+  await $.store.set(`report-seen:${root}`, report.day).catch(() => undefined)
+}
+
+// One look over the whole project for what agents leave behind: files nothing
+// imports, lines that say the work is unfinished, the same code twice. It
+// reads every source file once and asks no model.
+async function lookForLeftovers($: EngineInterface): Promise<void> {
+  if ((await read($, busyAtom)).isLooking || !(await read($, mapAtom))) return
+  await update($, busyAtom, b => ({ ...b, isLooking: true }))
+  try {
+    const sources = new Map<string, string>()
+    const scan = await scanProject($, await $.session.root(), async () => undefined, sources)
+    // An empty scan is a failed listing, not a clean project.
+    if (scan.files.length === 0) return
+    const map = await read($, mapAtom)
+    if (!map) return
+    const found = new Map(withLeftovers(map.blocks, scan.files, sources).map(b => [b.id, b]))
+    // Only what the look found is written: the map may have moved on meanwhile.
+    await editBlocks($, b => {
+      const seen = found.get(b.id)
+      if (!seen) return b
+      const { unused: _unused, unfinished: _unfinished, copies: _copies, size: _size, ...rest } = b
+
+      return {
+        ...rest,
+        ...(seen.size !== undefined ? { size: seen.size } : {}),
+        ...(seen.unused ? { unused: seen.unused } : {}),
+        ...(seen.unfinished ? { unfinished: seen.unfinished } : {}),
+        ...(seen.copies ? { copies: seen.copies } : {}),
+      }
+    })
+    await update($, busyAtom, b => ({ ...b, lookedAt: new Date().toISOString() }))
+  } finally {
+    await update($, busyAtom, b => ({ ...b, isLooking: false }))
+  }
+}
+
+// "What changed here": the changes of a block and everything inside it, put
+// into a few plain lines by the model and kept on the block until it changes
+// again or is marked as seen.
+async function explainChanges($: EngineInterface, blockId: string): Promise<void> {
+  const map = await read($, mapAtom)
+  const busy = await read($, busyAtom)
+  if (!map || busy.explaining.includes(blockId)) return
+  const idx = indexMap(map)
+  const block = idx.byId.get(blockId)
+  if (!block) return
+  await update($, busyAtom, b => ({ ...b, explaining: [...b.explaining, blockId] }))
+  try {
+    const root = await $.session.root()
+    const now = await snapshot($)
+    const parts: string[] = []
+    for (const b of idx.subtree(blockId).map(x => idx.byId.get(x)).filter((x): x is Block => x !== undefined)) {
+      const files = (b.changed ?? []).slice(0, EXPLAIN_FILES)
+      if (files.length === 0) continue
+      const base = b.base ?? map.base
+      let diff = ''
+      if (now !== undefined && base !== undefined && base !== now) {
+        try {
+          const ran = await $.process.run(
+            ['git', 'diff', '--no-renames', '--relative', '-U3', base, now, '--', ...files],
+            { cwd: root, timeoutMs: 30_000 },
+          )
+          if (ran.exitCode === 0) diff = ran.stdout
+        } catch {
+          diff = ''
+        }
+      }
+      if (diff.trim() !== '') {
+        parts.push(diff)
+        continue
+      }
+      // No diff to be had: the files as they are now.
+      for (const file of files) {
+        const text = await textOf($, file)
+        if (typeof text === 'string') {
+          parts.push(`File ${file}, as it is now (no diff available):\n${text.slice(0, EXPLAIN_FILE_CHARS)}`)
+        }
+      }
+    }
+    const changes = parts.join('\n\n').slice(0, EXPLAIN_MAX_CHARS)
+    if (changes.trim() === '') {
+      $.ui.toast('CodeBlocks: nothing to read. The changed files of this feature could not be opened.')
+
+      return
+    }
+    const ask = (model: string) =>
+      $.model.complete({
+        model,
+        system: EXPLAIN_RULES,
+        prompt: explainPrompt(block, changes),
+        maxTokens: 600,
+        timeoutMs: 60_000,
+      })
+    let answer = await ask('sonnet')
+    if (!answer.isAnswered) answer = await ask(await $.session.model())
+    if (!answer.isAnswered || answer.text.trim() === '') {
+      $.ui.toast('CodeBlocks: Claude could not be reached, so the changes were not summed up. Try again when you are online.')
+
+      return
+    }
+    const note = { text: answer.text.trim().slice(0, 1500), at: new Date().toISOString() }
+    await editBlocks($, b => (b.id === blockId ? { ...b, changeNote: note } : b))
+  } finally {
+    await update($, busyAtom, b => ({ ...b, explaining: b.explaining.filter(id => id !== blockId) }))
+  }
+}
+
 // "Looked at": the block and everything inside it stop showing as new or changed.
 async function markSeen($: EngineInterface, blockId: string): Promise<void> {
   const map = await read($, mapAtom)
   if (!map) return
   const inside = new Set(indexMap(map).subtree(blockId))
+  // From now, its changes are measured from the project as it stands.
+  const base = await snapshot($)
   await update($, mapAtom, cur =>
     cur && {
       ...cur,
       blocks: cur.blocks.map(b => {
-        if (!inside.has(b.id) || (!b.isNew && !b.changed?.length)) return b
-        const { isNew: _new, changed: _changed, ...rest } = b
+        if (!inside.has(b.id)) return b
+        if (!b.isNew && !b.changed?.length && !b.lines && !b.changeNote && base === undefined) return b
+        const { isNew: _new, changed: _changed, lines: _lines, changeNote: _note, ...rest } = b
 
-        return rest
+        return base === undefined ? rest : { ...rest, base }
       }),
     },
   )
@@ -607,7 +962,14 @@ async function syncFiles($: EngineInterface, isForced = false): Promise<void> {
     ...b,
     files: b.files.filter(f => now.has(f)),
     ...(b.changed ? { changed: b.changed.filter(f => now.has(f)) } : {}),
+    ...(b.lines ? { lines: Object.fromEntries(Object.entries(b.lines).filter(([f]) => now.has(f))) } : {}),
   }))
+  // A file that appeared on disk is all new lines.
+  const sizes = new Map<string, LineCount>()
+  for (const file of added.slice(0, COUNT_MAX_FILES)) {
+    const text = await textOf($, file)
+    if (typeof text === 'string') sizes.set(file, lineDelta(null, text))
+  }
   const dirOf = (f: string) => (f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : '')
   for (const file of added) {
     const dir = dirOf(file)
@@ -639,6 +1001,7 @@ async function syncFiles($: EngineInterface, isForced = false): Promise<void> {
             ...b,
             files: [...b.files, file],
             changed: [...new Set([...(b.changed ?? []), file])].slice(-CHANGED_KEPT),
+            ...(sizes.has(file) ? { lines: { ...b.lines, [file]: sizes.get(file) as LineCount } } : {}),
           }
         : b,
     )
@@ -875,16 +1238,28 @@ async function runMapping($: EngineInterface, byFolders = false): Promise<void> 
       (phase, note) => update($, jobAtom, () => ({ phase, note })),
       { byFolders },
     )
-    // What was already known about a block's health survives a re-map.
-    const before = new Map((await read($, mapAtom))?.blocks.map(b => [b.id, b]))
+    // What was already known about a block's health survives a re-map, and so
+    // does what changed since someone last looked: it follows each file to
+    // the block that holds it now.
+    const was = (await read($, mapAtom))?.blocks ?? []
+    const before = new Map(was.map(b => [b.id, b]))
+    const wasChanged = new Set(was.flatMap(b => b.changed ?? []))
+    const wasLines = new Map(was.flatMap(b => Object.entries(b.lines ?? {})))
     const map: FeatureMap = {
       ...fresh,
       blocks: fresh.blocks.map(b => {
         const old = before.get(b.id)
+        const changed = b.files.filter(f => wasChanged.has(f)).slice(-CHANGED_KEPT)
+        const lines = Object.fromEntries(b.files.flatMap(f => (wasLines.has(f) ? [[f, wasLines.get(f) as LineCount]] : [])))
+        const kept: Block = {
+          ...b,
+          ...(changed.length > 0 ? { changed } : {}),
+          ...(Object.keys(lines).length > 0 ? { lines } : {}),
+        }
 
-        if (!old) return before.size > 0 ? { ...b, isNew: true } : b
+        if (!old) return before.size > 0 ? { ...kept, isNew: true } : kept
 
-        return old.status ? { ...b, status: old.status, statusNote: old.statusNote } : b
+        return old.status ? { ...kept, status: old.status, statusNote: old.statusNote } : kept
       }),
     }
     await save($, MAP_FILE, map)
@@ -892,10 +1267,158 @@ async function runMapping($: EngineInterface, byFolders = false): Promise<void> 
     await update($, navAtom, () => HOME)
     await update($, jobAtom, () => IDLE)
     $.ui.toast(`Feature map ready: ${plural(map.blocks.length, 'block')}`)
+    void lookForLeftovers($).catch(() => undefined)
   } catch (err) {
     const note = err instanceof Error ? err.message : 'Mapping failed.'
     await update($, jobAtom, () => ({ phase: 'error' as const, note }))
   }
+}
+
+// ---- Quick checks ------------------------------------------------------------
+// A feature that was tested keeps the command that showed it works. After a
+// turn that changed it, or something it relies on, the plugin runs that
+// command again by itself: no agent, no model call, a few seconds.
+
+// A command runs by itself only when this person allowed it on this machine.
+// The list is kept outside the project, so a map that arrives with a
+// repository cannot make its commands run.
+const trustKey = (root: string, command: string) => `${root}\n${command}`
+async function loadTrusted($: EngineInterface): Promise<void> {
+  const kept = await $.store.get('trusted').catch(() => undefined)
+  let list: unknown = []
+  try {
+    list = typeof kept === 'string' ? JSON.parse(kept) : []
+  } catch {
+    list = []
+  }
+  const clean = Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : []
+  await update($, trustedAtom, () => clean)
+}
+async function setTrust($: EngineInterface, command: string, isOn: boolean): Promise<void> {
+  const key = trustKey(await $.session.root(), command)
+  await update($, trustedAtom, list => (isOn ? [...new Set([...list, key])] : list.filter(k => k !== key)))
+  await $.store.set('trusted', JSON.stringify(await read($, trustedAtom))).catch(() => undefined)
+}
+const trust = ($: EngineInterface, command: string) => setTrust($, command, true)
+
+// Runs the saved command of each of these blocks (one run for blocks that
+// share a command) and puts the result on the map. `isAsked`: a person
+// pressed the button, so the command runs whether or not it is on the list.
+async function quickCheck($: EngineInterface, ids: string[], isAsked = false): Promise<void> {
+  const map = await read($, mapAtom)
+  if (!map) return
+  const root = await $.session.root()
+  const trusted = await read($, trustedAtom)
+  const inFlight = await read($, quickAtom)
+  const wanted = new Set(ids)
+  const todo = map.blocks.filter(
+    b =>
+      wanted.has(b.id) &&
+      b.proof !== undefined &&
+      (isAsked || trusted.includes(trustKey(root, b.proof.command))) &&
+      inFlight[b.id]?.state !== 'running',
+  )
+  if (todo.length === 0) return
+  const byCommand = new Map<string, Block[]>()
+  for (const b of todo) {
+    const command = (b.proof as { command: string }).command
+    byCommand.set(command, [...(byCommand.get(command) ?? []), b])
+  }
+  const mark = (blocks: Block[], q: Omit<Quick, 'at'>) =>
+    update($, quickAtom, all => ({
+      ...all,
+      ...Object.fromEntries(blocks.map(b => [b.id, { ...q, at: Date.now() }])),
+    }))
+  for (const [command, blocks] of byCommand) await mark(blocks, { state: 'running', command })
+
+  // The commands run side by side; what each found is written one at a time.
+  // Two results written at once would each start from the same map, and the
+  // second would undo the first.
+  let writing: Promise<unknown> = Promise.resolve()
+  const inTurn = (write: () => Promise<void>): Promise<void> => {
+    const mine = writing.then(write, write)
+    writing = mine.catch(() => undefined)
+
+    return mine
+  }
+  const runOne = async (command: string): Promise<void> => {
+    const blocks = byCommand.get(command) ?? []
+    const startedAt = new Date().toISOString()
+    let ran: { exitCode: number | null; stdout: string; stderr: string } | undefined
+    try {
+      ran = await $.process.run(['sh', '-c', command], { cwd: root, timeoutMs: QUICK_TIMEOUT_MS })
+    } catch {
+      ran = undefined
+    }
+
+    return inTurn(() => record(command, blocks, startedAt, ran))
+  }
+  const record = async (
+    command: string,
+    blocks: Block[],
+    startedAt: string,
+    ran: { exitCode: number | null; stdout: string; stderr: string } | undefined,
+  ): Promise<void> => {
+    // Not started, not found, not allowed to run, or cut off: no verdict.
+    if (!ran || typeof ran.exitCode !== 'number' || ran.exitCode === 126 || ran.exitCode === 127) {
+      await mark(blocks, { state: 'unrun', command, note: 'The command could not be run, or did not finish in time.' })
+
+      return
+    }
+    const output = `${ran.stdout}\n${ran.stderr}`
+    if (ran.exitCode === 0 && !STILL_FAILING.test(output)) {
+      const inside = new Set(blocks.map(b => b.id))
+      // The same command that showed the checks hold has passed again.
+      await editBlocks($, b =>
+        inside.has(b.id) && b.checks
+          ? { ...b, checks: b.checks.map(({ stale: _stale, ...c }) => c) }
+          : b,
+      )
+      for (const b of blocks) {
+        await setStatus($, b.id, 'working', 'claude', `quick check passed: ${cut(command, 100)}`)
+      }
+      await mark(blocks, { state: 'passed', command })
+
+      return
+    }
+    // It failed. The errors it printed say which features: those go to Broken
+    // with the error on them. A feature it named nothing in is broken only if
+    // the command is its alone.
+    await catchFaults($, output, { from: 'command', command: sameCommand(command), hasFailed: true }).catch(() => [])
+    const now = await read($, mapAtom)
+    for (const b of blocks) {
+      const cur = now?.blocks.find(x => x.id === b.id)
+      if (cur?.error && cur.error.at >= startedAt) continue
+      if (blocks.length === 1) {
+        await setStatus($, b.id, 'broken', 'claude', `quick check failed (exit code ${ran.exitCode}): ${cut(command, 100)}`)
+      } else if (cur?.status === 'working') {
+        await setStatus($, b.id, 'untested', 'claude', `its check failed in another feature: ${cut(command, 100)}`)
+      }
+    }
+    await mark(blocks, { state: 'failed', command })
+  }
+  const commands = [...byCommand.keys()]
+  let at = 0
+  const worker = async (): Promise<void> => {
+    while (at < commands.length) {
+      const command = commands[at++] as string
+      await runOne(command).catch(() =>
+        inTurn(() => mark(byCommand.get(command) ?? [], { state: 'unrun', command }).then(() => undefined)),
+      )
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(QUICK_AT_ONCE, commands.length) }, worker))
+}
+
+// The end of a turn: what the turn edited, and what relies on it, is checked
+// again straight away, so the colours are true when you look.
+async function wave($: EngineInterface): Promise<void> {
+  const touched = await read($, touchedAtom)
+  if (touched.length === 0) return
+  await update($, touchedAtom, () => [])
+  const map = await read($, mapAtom)
+  if (!map) return
+  await quickCheck($, [...new Set([...touched, ...dependentsOf(map, touched)])])
 }
 
 export const register: Register = on => {
@@ -928,6 +1451,28 @@ export const register: Register = on => {
                 block: { type: 'string', description: 'Block id (e.g. "auth.login") or name' },
                 status: { type: 'string', enum: STATUSES },
                 note: { type: 'string', description: 'What was done or how it was tested' },
+                checks: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description: 'Sets the checklist of this block: 3 to 5 plain-language checks that must all hold for it to count as working',
+                },
+                checked: {
+                  type: 'array',
+                  description: 'Results for checks of this block\'s checklist, by number',
+                  items: {
+                    type: 'object',
+                    required: ['check', 'passed'],
+                    properties: {
+                      check: { type: 'number', description: 'The number of the check, from 1' },
+                      passed: { type: 'boolean' },
+                      note: { type: 'string', description: 'What showed it' },
+                    },
+                  },
+                },
+                command: {
+                  type: 'string',
+                  description: 'With status "working": one shell command, run from the project root, that exits 0 only when this block works. CodeBlocks runs it again by itself after later changes.',
+                },
                 learned: {
                   type: 'string',
                   description: 'One thing worth knowing next time, kept in the feature notes',
@@ -941,6 +1486,8 @@ export const register: Register = on => {
     })
     // A reload ends any run in flight; do not leave its spinner behind.
     await update($, jobAtom, () => IDLE)
+    await update($, quickAtom, () => NO_QUICK)
+    await loadTrusted($)
     const map = await loadMap($)
     await update($, mapAtom, () => map)
     await update($, logAtom, await loadLog($).then(log => () => log))
@@ -952,8 +1499,25 @@ export const register: Register = on => {
     await clearActivity($, MAIN_LOOP)
     if (map) void $.ui.open({ id: PANE, title: TITLE })
     // Files added or removed while no session was open show up now.
-    void syncFiles($, true).catch(() => undefined)
+    void syncFiles($, true)
+      .catch(() => undefined)
+      .then(() => syncGit($))
+      .catch(() => undefined)
+      // A map that was never looked over for leftovers is looked over once.
+      .then(async () => {
+        const cur = await read($, mapAtom)
+        if (cur && cur.blocks.every(b => b.size === undefined)) await lookForLeftovers($)
+      })
+      .catch(() => undefined)
     void checkRelease($)
+    // An earlier day's report that was never opened is offered, once.
+    void (async () => {
+      const root = await $.session.root()
+      const day = await $.store.get(`report-day:${root}`)
+      const seen = await $.store.get(`report-seen:${root}`)
+      const isWaiting = typeof day === 'string' && day < dayOf(Date.now()) && day !== seen
+      await update($, busyAtom, b => ({ ...b, reportDay: isWaiting ? (day as string) : '' }))
+    })().catch(() => undefined)
 
     // Keep the pane in step with the files: Claude, or you, may edit them.
     let seen = ''
@@ -1061,6 +1625,12 @@ export const register: Register = on => {
         isTextDisplayOnly: true,
       }
     }
+    if (/^report\b/i.test(e.args.trim())) {
+      await openReport($)
+      await $.ui.open({ id: PANE, title: TITLE })
+
+      return { text: 'The report is open in the CodeBlocks pane.', isTextDisplayOnly: true }
+    }
     const args = e.args.trim().toLowerCase().split(/\s+/)
     const byFolders = args.includes('folders') || args.includes('offline')
     const wantsNew = byFolders || /^(map|remap|re-map)$/.test(args[0] ?? '')
@@ -1149,6 +1719,9 @@ export const register: Register = on => {
     const path = args.file_path ?? args.notebook_path
     // Show what is being cooked while the call runs, not after it.
     await showWork($, who, e.tool, args).catch(() => undefined)
+    // The file as it stands before an edit, to count the lines the edit changes.
+    const isEdit = EDIT_TOOLS.has(e.tool) && typeof path === 'string'
+    const textBefore = isEdit ? await textOf($, path as string) : undefined
     const ran = await next(e)
     // A command that printed an error naming a project file: that feature is
     // broken. A test agent is left alone; it gives its own verdict.
@@ -1175,7 +1748,11 @@ export const register: Register = on => {
     }
     if (!ARRIVAL_TOOLS.has(e.tool) || ran.deny !== undefined || ran.isError === true) return ran
     if (typeof path !== 'string') return ran
-    if (EDIT_TOOLS.has(e.tool)) void noteEdit($, path, who).catch(() => undefined)
+    if (EDIT_TOOLS.has(e.tool)) {
+      const textAfter = textBefore === undefined ? undefined : await textOf($, path)
+      const delta = typeof textAfter === 'string' && textBefore !== undefined ? lineDelta(textBefore, textAfter) : undefined
+      void noteEdit($, path, who, delta).catch(() => undefined)
+    }
     // The first file Claude opens in a feature brings that feature's notes.
     const handed = await arrive($, path, who).catch(() => null)
 
@@ -1186,8 +1763,23 @@ export const register: Register = on => {
   // A turn is over: that loop is no longer cooking anything.
   on('turn.complete', async ($, e, next) => {
     await clearActivity($, e.agentId ?? MAIN_LOOP).catch(() => undefined)
-    // Whatever the turn created or deleted is on the map before you look.
-    if (e.agentId === undefined) void syncFiles($).catch(() => undefined)
+    // Whatever the turn created or deleted is on the map before you look, and
+    // what it changed is checked again with the commands that proved it.
+    if (e.agentId === undefined) {
+      void syncFiles($)
+        .catch(() => undefined)
+        .then(() => syncGit($))
+        .catch(() => undefined)
+        .then(async () => {
+          // A turn that changed code is followed by the checks that proved
+          // it, and by a look for what it left behind.
+          const hasChanged = (await read($, touchedAtom)).length > 0
+          await wave($).catch(() => undefined)
+          if (hasChanged) await lookForLeftovers($).catch(() => undefined)
+          await writeReport($)
+        })
+        .catch(() => undefined)
+    }
 
     return next(e)
   })
@@ -1252,7 +1844,47 @@ export const register: Register = on => {
         await learn($, block, learned)
         lines.push(`${block.name}: saved to its notes.`)
       }
+      const texts = Array.isArray(raw.checks)
+        ? raw.checks.filter((t): t is string => typeof t === 'string').map(t => t.trim().slice(0, 200)).filter(Boolean).slice(0, CHECKS_MAX)
+        : []
+      if (texts.length > 0) {
+        // A check that keeps its words keeps its result.
+        await editBlocks($, b =>
+          b.id === block.id
+            ? { ...b, checks: texts.map(text => b.checks?.find(c => c.text === text) ?? { text }) }
+            : b,
+        )
+        await addLog($, block.id, { at: new Date().toISOString(), kind: 'check', by: 'claude', text: `Checklist written: ${plural(texts.length, 'check')}` })
+        lines.push(`${block.name}: checklist saved (${plural(texts.length, 'check')}).`)
+      }
+      const results = (Array.isArray(raw.checked) ? raw.checked : []).filter(
+        (r): r is { check: number; passed: boolean; note?: unknown } =>
+          typeof r === 'object' && r !== null &&
+          typeof (r as { check?: unknown }).check === 'number' &&
+          typeof (r as { passed?: unknown }).passed === 'boolean',
+      )
+      if (results.length > 0) {
+        await editBlocks($, b =>
+          b.id === block.id && b.checks
+            ? {
+                ...b,
+                checks: b.checks.map((c, i): Check => {
+                  const r = results.find(x => x.check === i + 1)
+                  if (!r) return c
+                  const said = typeof r.note === 'string' ? r.note.trim().slice(0, 200) : ''
+
+                  return { text: c.text, state: r.passed ? 'passed' : 'failed', ...(said ? { note: said } : {}) }
+                }),
+              }
+            : b,
+        )
+      }
       if (isStatus(raw.status)) {
+        // A checklist decides "working": every check passed on the code as it stands.
+        const tally = checksTally((await read($, mapAtom))?.blocks.find(b => b.id === block.id)?.checks ?? [])
+        const isShort = raw.status === 'working' && tally.total > 0 && tally.passed < tally.total
+        const status: Status = isShort ? (tally.failed > 0 ? 'broken' : 'untested') : raw.status
+        const verdict = isShort ? `${tally.passed} of ${tally.total} checks passed${note ? `: ${note}` : ''}` : note
         // A test agent's verdict: the line knows the test left a result.
         await update($, testsAtom, t =>
           runOf(t, caller)
@@ -1262,10 +1894,22 @@ export const register: Register = on => {
               }
             : t,
         )
-        await setStatus($, block.id, raw.status, 'claude', note || undefined)
+        await setStatus($, block.id, status, 'claude', verdict || undefined)
         // A test checks the block as it stands: nothing is "changed since" any more.
         if (isTester) await markSeen($, block.id)
-        lines.push(`${block.name}: marked ${STATUS_WORD[raw.status]}.`)
+        lines.push(
+          isShort
+            ? `${block.name}: marked ${STATUS_WORD[status]}, not working: its checklist has ${tally.total} checks and ${tally.passed} passed. Report each one with "checked".`
+            : `${block.name}: marked ${STATUS_WORD[status]}.`,
+        )
+        // The command that showed it works is kept, to run again without an agent.
+        const command = typeof raw.command === 'string' ? raw.command.trim() : ''
+        if (status === 'working' && command !== '' && !command.includes('\n') && command.length <= PROOF_MAX_CHARS) {
+          await editBlocks($, b => (b.id === block.id ? { ...b, proof: { command, at: new Date().toISOString() } } : b))
+          // It was just run here, by an agent this person allowed: it may run again.
+          await trust($, command)
+          lines.push(`${block.name}: check command saved.`)
+        }
       } else if (note !== '') {
         await addLog($, block.id, { at: new Date().toISOString(), kind: 'note', by: 'claude', text: note })
         lines.push(`${block.name}: note logged.`)
@@ -1286,6 +1930,10 @@ export const register: Register = on => {
     const activity = await read($, activityAtom)
     const tests = await read($, testsAtom)
     const release = await read($, releaseAtom)
+    const quick = await read($, quickAtom)
+    const trusted = await read($, trustedAtom)
+    const busy = await read($, busyAtom)
+    const root = await $.session.root().catch(() => '')
 
     const status = isBusy(job) ? (
       <Progress label={job.note} />
@@ -1325,6 +1973,35 @@ export const register: Register = on => {
 
     const idx = indexMap(map)
     const view = nav.view !== null && idx.byId.has(nav.view) ? nav.view : null
+    // The report takes the pane's place until it is closed.
+    const report = await read($, reportAtom)
+    if (report) {
+      return (
+        <Box flexDirection="column" gap="md" padding="md">
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap="sm">
+            <Text weight="semibold">Report · {dayLabel(report.day)}</Text>
+            <Box flexDirection="row" gap="sm">
+              <Button
+                key="copy-report"
+                onPress={async () => {
+                  await $.ui.copy({ text: report.text })
+                  $.ui.toast('Report copied')
+                }}
+              >
+                Copy
+              </Button>
+              <Button key="close-report" variant="primary" onPress={() => update($, reportAtom, () => null)}>
+                Back to the map
+              </Button>
+            </Box>
+          </Box>
+          <Markdown text={report.text} />
+          <Text dimColor size="caption">
+            Saved as {REPORTS_DIR}/{report.day}.md, and written again at the end of every turn that day.
+          </Text>
+        </Box>
+      )
+    }
     const level = computeLevel(map, idx, view)
     const features = level.nodes.filter(n => n.depth === 1)
     const picked = level.nodes.find(n => n.id === nav.selected)
@@ -1348,6 +2025,48 @@ export const register: Register = on => {
     const changedIn = (id: string) =>
       idx.subtree(id).flatMap(x => idx.byId.get(x)?.changed ?? [])
     const isNewHere = (id: string) => idx.subtree(id).some(x => idx.byId.get(x)?.isNew === true)
+    const isFresh = (id: string) => isNewHere(id) || changedIn(id).length > 0
+    // What the last look over the project found in a block and everything inside it.
+    const inside = (id: string) =>
+      idx.subtree(id).map(x => idx.byId.get(x)).filter((b): b is Block => b !== undefined)
+    const leftoversIn = (id: string) => ({
+      unused: inside(id).flatMap(b => b.unused ?? []),
+      unfinished: inside(id).flatMap(b => b.unfinished ?? []),
+      copies: inside(id).flatMap(b => b.copies ?? []),
+    })
+    const growthIn = (id: string) =>
+      isNewHere(id) ? null : growthOf(inside(id).reduce((sum, b) => sum + (b.size ?? 0), 0), linesIn(id))
+    // One line for the button: how it grew, and what is left lying in it.
+    const leftoversSaid = (id: string) => {
+      const found = leftoversIn(id)
+      const grew = growthIn(id)
+
+      return [
+        grew ? `grew ${grew.percent}%` : '',
+        found.unused.length > 0 ? `${found.unused.length} unused` : '',
+        found.unfinished.length > 0 ? `${found.unfinished.length} unfinished` : '',
+        found.copies.length > 0 ? `${found.copies.length} copied` : '',
+      ].filter(Boolean).join(' · ')
+    }
+    // The checklists of a block and everything inside it, as one count.
+    const checksIn = (id: string) =>
+      checksTally(idx.subtree(id).flatMap(x => idx.byId.get(x)?.checks ?? []))
+    const checkingNow = map.blocks.filter(b => quick[b.id]?.state === 'running')
+    // The changed features a block (or anything inside it) relies on, by name.
+    const rippleIn = (id: string) => [
+      ...new Set(idx.subtree(id).flatMap(x => idx.byId.get(x)?.ripple ?? [])),
+    ].map(x => idx.byId.get(x)?.name ?? x)
+    const rippleSaid = (id: string) => {
+      const from = rippleIn(id)
+
+      return from.length === 0
+        ? ''
+        : `may be affected by ${from[0]}${from.length > 1 ? ` and ${from.length - 1} more` : ''}`
+    }
+    // Lines added and removed in a block and everything inside it, and per file.
+    const linesOfFile = (id: string) =>
+      new Map(idx.subtree(id).flatMap(x => Object.entries(idx.byId.get(x)?.lines ?? {})))
+    const linesIn = (id: string) => sumLines([...linesOfFile(id).values()])
     // The errors caught in a block and everything inside it.
     const faultsIn = (id: string) =>
       idx.subtree(id).flatMap(x => {
@@ -1366,6 +2085,16 @@ export const register: Register = on => {
     // way to stop it), Claude at work, its place in line, or the button that
     // starts a test.
     const live = (feature: MapNode) => {
+      // Its saved command is being run again, by the plugin itself.
+      const checking = idx.subtree(feature.id).map(x => quick[x]).find(q => q?.state === 'running')
+      if (checking) {
+        return (
+          <Box flexDirection="column" gap="sm" width={LIVE_WIDTH}>
+            <Progress label="Checking" />
+            <Text dimColor size="caption" maxLines={LIVE_LINES}>{commandShown(checking.command, root)}</Text>
+          </Box>
+        )
+      }
       const run = runs.find(r => isWithin(r.block, feature.id))
       if (run) {
         return (
@@ -1404,6 +2133,12 @@ export const register: Register = on => {
               Have Claude fix it
             </Button>
           </Box>
+        ) : rippleIn(feature.id).length > 0 ? (
+          <Box flexDirection="row">
+            <Button key={`retest:${feature.id}`} onPress={() => void startTest($, feature.id)}>
+              Retest
+            </Button>
+          </Box>
         ) : null
       if (!here) return test
 
@@ -1435,6 +2170,18 @@ export const register: Register = on => {
 
     const changedCount = features.filter(f => changedIn(f.id).length > 0).length
     const newCount = features.filter(f => isNewHere(f.id)).length
+    const groupOf = (f: MapNode) => paneGroup(f.status, isFresh(f.id))
+    const affected = features.filter(f => rippleIn(f.id).length > 0 && !isLinedUp(f.id))
+    const leftoverTotal = [
+      plural(map.blocks.reduce((n, b) => n + (b.unused?.length ?? 0), 0), 'unused file'),
+      plural(map.blocks.reduce((n, b) => n + (b.unfinished?.length ?? 0), 0), 'unfinished line'),
+      // A copy sits on both of its blocks: counted once.
+      plural(
+        new Set(map.blocks.flatMap(b => (b.copies ?? []).map(c => [c.file, c.other].sort().join(' ')))).size,
+        'copy',
+      ).replace('copys', 'copies'),
+    ].filter(part => !part.startsWith('0 ')).join(' · ')
+    const linesSince = linesShown(sumLines(features.map(f => linesIn(f.id))))
     const totalFiles =
       map.coverage?.total ?? map.blocks.reduce((sum, b) => sum + b.files.length, 0)
     const crumbs = [
@@ -1475,7 +2222,12 @@ export const register: Register = on => {
             </Text>
             <Text size="caption">
               <Text color={STATUS_COLOR[node.status]}>●</Text> {STATUS_WORD[node.status]}
-              <Text dimColor> · {plural(node.files, 'file')}</Text>
+              <Text dimColor>
+                {' '}· {plural(node.files, 'file')}
+                {checksIn(node.id).total > 0
+                  ? ` · ${checksIn(node.id).passed}/${checksIn(node.id).total} checks`
+                  : ''}
+              </Text>
             </Text>
             {node.status === 'broken' && faultsIn(node.id).length > 0 ? (
               <Box flexDirection="column" width={CARD_TEXT}>
@@ -1496,14 +2248,29 @@ export const register: Register = on => {
                 </Text>
               </Box>
             ) : null}
-            {isNewHere(node.id) || changedIn(node.id).length > 0 ? (
-              <Text size="caption" weight="semibold" color="warning">
-                {isNewHere(node.id) ? 'NEW' : ''}
-                {isNewHere(node.id) && changedIn(node.id).length > 0 ? ' · ' : ''}
-                {changedIn(node.id).length > 0
-                  ? `changed · ${plural(changedIn(node.id).length, 'file')}`
-                  : ''}
-              </Text>
+            {isFresh(node.id) ? (
+              <Box flexDirection="column">
+                <Text size="caption" weight="semibold" color="warning">
+                  {isNewHere(node.id) ? 'NEW' : ''}
+                  {isNewHere(node.id) && changedIn(node.id).length > 0 ? ' · ' : ''}
+                  {changedIn(node.id).length > 0
+                    ? `changed · ${plural(changedIn(node.id).length, 'file')}`
+                    : ''}
+                </Text>
+                {linesShown(linesIn(node.id)) !== '' ? (
+                  <Text size="caption" color="warning">{linesShown(linesIn(node.id))}</Text>
+                ) : null}
+              </Box>
+            ) : null}
+            {rippleSaid(node.id) !== '' ? (
+              <Box flexDirection="column" width={CARD_TEXT}>
+                <Text size="caption" color="warning" maxLines={2}>{rippleSaid(node.id)}</Text>
+              </Box>
+            ) : null}
+            {leftoversSaid(node.id) !== '' ? (
+              <Box flexDirection="column" width={CARD_TEXT}>
+                <Text size="caption" dimColor maxLines={2}>{leftoversSaid(node.id)}</Text>
+              </Box>
             ) : null}
             {reliesOn(node.id).length + affects(node.id).length > 0 ? (
               <Text dimColor size="caption">
@@ -1646,19 +2413,194 @@ export const register: Register = on => {
               and {plural(faultsIn(block.id).length - FAULTS_SHOWN, 'more error')} in its parts
             </Text>
           )}
+          {rippleIn(block.id).length > 0 && (
+            <Box flexDirection="column" gap="sm">
+              <Text size="caption" weight="semibold" color="warning">MAY BE AFFECTED</Text>
+              <Text size="footnote">
+                {rippleIn(block.id).join(', ')} changed after this was last tested, and this
+                feature relies on {rippleIn(block.id).length === 1 ? 'it' : 'them'}.
+              </Text>
+              <Box flexDirection="row" gap="sm">
+                <Button key="retest" onPress={() => void startTest($, block.id)}>Retest</Button>
+                <Button
+                  key="dismiss-ripple"
+                  onPress={() => {
+                    const inside = new Set(idx.subtree(block.id))
+
+                    return editBlocks($, b => {
+                      if (!inside.has(b.id) || !b.ripple) return b
+                      const { ripple: _ripple, ...rest } = b
+
+                      return rest
+                    })
+                  }}
+                >
+                  Dismiss
+                </Button>
+              </Box>
+            </Box>
+          )}
           {(isNewHere(block.id) || changedIn(block.id).length > 0) && (
             <Box flexDirection="column" gap="sm">
               <Text size="caption" weight="semibold" color="warning">
                 {isNewHere(block.id) ? 'NEW SINCE YOU LAST LOOKED' : 'CHANGED SINCE YOU LAST LOOKED'}
+                {linesShown(linesIn(block.id)) !== '' ? ` · ${linesShown(linesIn(block.id))}` : ''}
               </Text>
+              {/* The count leads: a long path is cut at its end. */}
               {changedIn(block.id).slice(0, 12).map(file => (
-                <Text mono size="footnote" wrap="truncate-start">{file}</Text>
+                <Text mono size="footnote" wrap="truncate-start">
+                  {linesShown(linesOfFile(block.id).get(file) ?? NO_LINES) !== ''
+                    ? `${linesShown(linesOfFile(block.id).get(file) ?? NO_LINES).replace(/ lines?$/, '')}  `
+                    : ''}
+                  {file}
+                </Text>
               ))}
               {changedIn(block.id).length > 12 && (
                 <Text dimColor size="caption">and {changedIn(block.id).length - 12} more</Text>
               )}
-              <Box flexDirection="row">
+              {block.changeNote ? (
+                <Box flexDirection="column" gap="sm">
+                  <Markdown text={block.changeNote.text} />
+                  <Text dimColor size="caption">
+                    Written {when(block.changeNote.at)} by Claude, from the changes themselves.
+                  </Text>
+                </Box>
+              ) : null}
+              {busy.explaining.includes(block.id) ? (
+                <Progress label="Reading the changes" />
+              ) : null}
+              <Box flexDirection="row" flexWrap="wrap" gap="sm">
+                {!busy.explaining.includes(block.id) && changedIn(block.id).length > 0 && (
+                  <Button key="explain" onPress={() => void explainChanges($, block.id).catch(() => undefined)}>
+                    {block.changeNote ? 'Explain again' : 'What changed here'}
+                  </Button>
+                )}
                 <Button key="seen" onPress={() => markSeen($, block.id)}>Mark as seen</Button>
+              </Box>
+            </Box>
+          )}
+          {growthIn(block.id) && (
+            <Box flexDirection="column" gap="sm">
+              <Text size="caption" weight="semibold" color="warning">GREW A LOT</Text>
+              <Text size="footnote">
+                {growthIn(block.id)?.net} more lines than when you last looked: {growthIn(block.id)?.percent}%
+                larger. Worth a look at whether all of it belongs here.
+              </Text>
+            </Box>
+          )}
+          {leftoversSaid(block.id).replace(/^grew \d+%( · )?/, '') !== '' && (
+            <Box flexDirection="column" gap="sm">
+              <Text dimColor size="caption" weight="semibold">LEFTOVERS</Text>
+              {leftoversIn(block.id).unused.length > 0 && (
+                <Box flexDirection="column">
+                  <Text size="footnote">Nothing imports these files:</Text>
+                  {leftoversIn(block.id).unused.slice(0, LEFTOVERS_SHOWN).map(file => (
+                    <Text mono size="footnote" wrap="truncate-start">{file}</Text>
+                  ))}
+                </Box>
+              )}
+              {leftoversIn(block.id).unfinished.length > 0 && (
+                <Box flexDirection="column">
+                  <Text size="footnote">Lines that say the work is not finished:</Text>
+                  {leftoversIn(block.id).unfinished.slice(0, LEFTOVERS_SHOWN).map(stub => (
+                    <Text mono size="footnote" maxLines={2}>
+                      {cutStart(`${stub.file}:${stub.line}`, PLACE_ON_CARD + 8)}  {stub.text}
+                    </Text>
+                  ))}
+                </Box>
+              )}
+              {leftoversIn(block.id).copies.length > 0 && (
+                <Box flexDirection="column">
+                  <Text size="footnote">The same code is in two files:</Text>
+                  {leftoversIn(block.id).copies.slice(0, LEFTOVERS_SHOWN).map(copy => (
+                    <Text mono size="footnote" maxLines={2}>
+                      about {copy.lines} lines · {copy.file} and {copy.other}
+                    </Text>
+                  ))}
+                </Box>
+              )}
+              <Text dimColor size="caption">
+                A file a framework or a config starts can look unused. Claude checks before removing anything.
+              </Text>
+              <Box flexDirection="row">
+                <Button
+                  key="cleanup"
+                  onPress={() =>
+                    $.prompt.submit({ text: cleanupBrief(block.name, block.id, inside(block.id)) }).then(() => undefined)
+                  }
+                >
+                  Have Claude clean up
+                </Button>
+              </Box>
+            </Box>
+          )}
+          <Box flexDirection="column" gap="sm">
+            <Text dimColor size="caption" weight="semibold">
+              CHECKLIST
+              {(block.checks?.length ?? 0) > 0
+                ? ` · ${checksTally(block.checks ?? []).passed} of ${block.checks?.length} passed`
+                : ''}
+            </Text>
+            {(block.checks?.length ?? 0) === 0 ? (
+              <Text dimColor size="footnote">
+                No checklist yet. It says in plain words what must hold for this feature to count
+                as working, and a test has to pass every line of it.
+              </Text>
+            ) : (
+              (block.checks ?? []).map((c, i) => (
+                <Text size="footnote">
+                  <Text
+                    weight="semibold"
+                    color={checkWord(c) === 'passed' ? STATUS_COLOR.working : checkWord(c) === 'failed' ? 'error' : undefined}
+                    dimColor={checkWord(c) === 'not checked'}
+                  >
+                    {i + 1}. {checkWord(c)}
+                  </Text>{' '}
+                  · {c.text}
+                  {c.note && !c.stale ? <Text dimColor> ({c.note})</Text> : null}
+                </Text>
+              ))
+            )}
+            <Box flexDirection="row">
+              <Button
+                key="write-checks"
+                onPress={() => $.prompt.submit({ text: checklistBrief(idx, block.id) }).then(() => undefined)}
+              >
+                {(block.checks?.length ?? 0) === 0 ? 'Have Claude write the checklist' : 'Have Claude rewrite the checklist'}
+              </Button>
+            </Box>
+          </Box>
+          {block.proof && (
+            <Box flexDirection="column" gap="sm">
+              <Text dimColor size="caption" weight="semibold">QUICK CHECK</Text>
+              <Text mono size="footnote">{block.proof.command}</Text>
+              <Text dimColor size="caption">
+                {quick[block.id]?.state === 'running'
+                  ? 'Running now.'
+                  : quick[block.id]?.state === 'passed'
+                    ? `Passed at ${when(new Date(quick[block.id]?.at ?? 0).toISOString())}.`
+                    : quick[block.id]?.state === 'failed'
+                      ? `Failed at ${when(new Date(quick[block.id]?.at ?? 0).toISOString())}.`
+                      : quick[block.id]?.state === 'unrun'
+                        ? (quick[block.id]?.note ?? 'The command could not be run.')
+                        : ''}{' '}
+                {trusted.includes(`${root}\n${block.proof.command}`)
+                  ? 'Runs by itself after a turn that changes this feature or one it relies on.'
+                  : 'Saved with the map. It runs by itself only once you allow it on this computer.'}
+              </Text>
+              <Box flexDirection="row" flexWrap="wrap" gap="sm">
+                {quick[block.id]?.state !== 'running' && (
+                  <Button key="quick" onPress={() => void quickCheck($, [block.id], true)}>Check now</Button>
+                )}
+                {trusted.includes(`${root}\n${block.proof.command}`) ? (
+                  <Button key="untrust" onPress={() => setTrust($, block.proof?.command ?? '', false)}>
+                    Stop running it by itself
+                  </Button>
+                ) : (
+                  <Button key="trust" onPress={() => setTrust($, block.proof?.command ?? '', true)}>
+                    Let it run by itself
+                  </Button>
+                )}
               </Box>
             </Box>
           )}
@@ -1771,9 +2713,30 @@ export const register: Register = on => {
             </Text>
           </Box>
           {!isBusy(job) && (
-            <Button key="remap" onPress={() => void runMapping($)}>Re-map</Button>
+            <Box flexDirection="row" gap="sm">
+              <Button key="report" onPress={() => openReport($)}>Report</Button>
+              {!busy.isLooking && (
+                <Button key="look" onPress={() => void lookForLeftovers($).catch(() => undefined)}>
+                  Look for leftovers
+                </Button>
+              )}
+              <Button key="remap" onPress={() => void runMapping($)}>Re-map</Button>
+            </Box>
           )}
         </Box>
+        {busy.reportDay !== '' && (
+          <Box flexDirection="row" flexWrap="wrap" alignItems="center" gap="md">
+            <Text size="caption">The report from {dayLabel(busy.reportDay)} is ready: what was done, and where it was left.</Text>
+            <Button key="open-waiting-report" onPress={() => openReport($, busy.reportDay)}>Open it</Button>
+          </Box>
+        )}
+        {busy.isLooking && <Progress label="Looking for unused and unfinished code" />}
+        {leftoverTotal !== '' && (
+          <Text dimColor size="caption">
+            Leftovers: {leftoverTotal}
+            {busy.lookedAt !== '' ? ` · looked ${when(busy.lookedAt)}` : ''}
+          </Text>
+        )}
         {status}
         {!isBusy(job) && job.phase === 'error' && (
           <Box flexDirection="row">
@@ -1806,11 +2769,27 @@ export const register: Register = on => {
             {plural(faultCount, 'error')} caught · under Broken, with the line that failed
           </Text>
         )}
+        {affected.length > 0 && (
+          <Box flexDirection="row" flexWrap="wrap" alignItems="center" gap="md">
+            <Text size="caption" color="warning">
+              {plural(affected.length, 'working feature')} may be affected by these changes
+            </Text>
+            <Button key="retest-affected" onPress={() => void queueTests($, affected.map(f => f.id))}>
+              Retest {affected.length === 1 ? 'it' : 'them'}
+            </Button>
+          </Box>
+        )}
         {(newCount > 0 || changedCount > 0) && (
           <Text size="caption" color="warning">
             Since you last looked: {plural(changedCount, 'feature')} changed
             {newCount > 0 ? ` · ${newCount} new` : ''}
+            {linesSince !== '' ? ` · ${linesSince}` : ''}
           </Text>
+        )}
+        {checkingNow.length > 0 && (
+          <Progress
+            label={`Checking ${checkingNow.length === 1 ? checkingNow[0]?.name : plural(checkingNow.length, 'feature')} after the change`}
+          />
         )}
         {(runs.length > 0 || working.length > 0 || tests.queue.length > 0) && (
           <Box flexDirection="column" gap="sm">
@@ -1902,20 +2881,28 @@ export const register: Register = on => {
             Press a feature to see its log, its files, what it relies on and what it affects.
           </Text>
         )}
-        {STATUSES.map(group => {
-          const inGroup = features.filter(f => f.status === group)
-          const testable = group === 'untested' ? inGroup.filter(f => !isLinedUp(f.id)) : []
+        {PANE_GROUPS.map(group => {
+          const inGroup = features.filter(f => groupOf(f) === group)
+          // What is new or changed is mostly untested too: it can be tested from there.
+          const testable =
+            group === 'untested' || group === 'fresh'
+              ? inGroup.filter(f => f.status === 'untested' && !isLinedUp(f.id))
+              : []
+          const groupLines = group === 'fresh' ? linesShown(sumLines(inGroup.map(f => linesIn(f.id)))) : ''
 
           return (
             <Box flexDirection="column" gap="md">
               <Box flexDirection="row" justifyContent="space-between" alignItems="center">
                 <Text weight="semibold">
-                  <Text color={STATUS_COLOR[group]}>●</Text> {GROUP_TITLE[group]}{' '}
-                  <Text dimColor>· {plural(inGroup.length, 'feature')}</Text>
+                  <Text color={GROUP_COLOR[group]}>●</Text> {GROUP_TITLE[group]}{' '}
+                  <Text dimColor>
+                    · {plural(inGroup.length, 'feature')}
+                    {groupLines !== '' ? ` · ${groupLines}` : ''}
+                  </Text>
                 </Text>
                 {testable.length > 1 && (
                   <Button
-                    key="test-all"
+                    key={group === 'fresh' ? 'test-all:fresh' : 'test-all'}
                     onPress={() => void queueTests($, testable.map(f => f.id))}
                   >
                     Test all
@@ -1923,7 +2910,7 @@ export const register: Register = on => {
                 )}
               </Box>
               {inGroup.length === 0 && (
-                <Text dimColor size="caption">Nothing here.</Text>
+                <Text dimColor size="caption">{GROUP_EMPTY[group]}</Text>
               )}
               {inGroup.map(feature => {
                 const parts = level.nodes.filter(n => n.parent === feature.id)

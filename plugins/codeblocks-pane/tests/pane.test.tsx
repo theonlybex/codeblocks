@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import type { FeatureMap } from '../types'
-import { commandShown, computeLevel, featureIndex, findFaults, indexMap, statusOf, tally } from '../hooks/graph'
+import { commandShown, computeLevel, featureIndex, findFaults, indexMap, lineDelta, linesShown, paneGroup, statusOf, tally } from '../hooks/graph'
 import { assemble, draftsFromFolders, parseDrafts } from '../hooks/mapping'
 import { analyze, readAliases } from '../hooks/scan'
 
@@ -686,7 +686,9 @@ test('keeping up: edits and new files show as changed or new, tests can be pause
   const refresh = () => $.command.run({ command: 'codeblocks', args: '', origin: { kind: 'composer' } } as never)
   const saved = () => JSON.parse(files.get('/work/shop/.codeblocks/map.json') ?? '{}') as FeatureMap
 
-  // A newer version on GitHub is announced, with the command to get it.
+  // A newer version on GitHub is announced, with the command to get it. The
+  // check runs beside the session's start, so the pane is drawn again first.
+  await refresh()
   expect(await ui.find({ type: 'Text', text: /Version 0\.9\.0 is out/ })).toBeDefined()
   expect(await ui.find({ key: 'copy-update' })).toBeDefined()
 
@@ -737,6 +739,167 @@ test('keeping up: edits and new files show as changed or new, tests can be pause
   const dropped = await $.agent.report({ agentId: 'agent-1', subagentType: 'general-purpose', provider: { plugin: 'engine', tier: 'core' } as never, status: 'stopped', text: '' })
   expect(dropped.consumed).toBeDefined()
   expect(spawned).toBe(1)
+  await ui.unmount()
+})
+
+test('lines are counted as a diff counts them, and said with a sign and a word', () => {
+  // A new file is all added lines; a trailing newline is not a line.
+  expect(lineDelta(null, 'a\nb\nc\n')).toEqual({ added: 3, removed: 0 })
+  expect(lineDelta(null, '')).toEqual({ added: 0, removed: 0 })
+  // A changed line is one out and one in; untouched lines around it count for nothing.
+  expect(lineDelta('a\nb\nc\n', 'a\nB\nc\n')).toEqual({ added: 1, removed: 1 })
+  expect(lineDelta('a\nb\nc\n', 'a\nb\nx\ny\nc\n')).toEqual({ added: 2, removed: 0 })
+  expect(lineDelta('a\nb\nc\nd\n', 'a\nd\n')).toEqual({ added: 0, removed: 2 })
+  // Lines kept in order between two edits are not counted, even with edits on both sides.
+  expect(lineDelta('one\nkeep\ntwo\n', 'uno\nkeep\ndos\ntres\n')).toEqual({ added: 3, removed: 2 })
+  expect(lineDelta('same\n', 'same\n')).toEqual({ added: 0, removed: 0 })
+
+  expect(linesShown({ added: 12, removed: 3 })).toBe('+12 −3 lines')
+  expect(linesShown({ added: 1, removed: 0 })).toBe('+1 line')
+  expect(linesShown({ added: 0, removed: 4 })).toBe('−4 lines')
+  expect(linesShown({ added: 0, removed: 0 })).toBe('')
+
+  // Broken comes before anything else that is true of a feature; then new or changed.
+  expect(paneGroup('broken', true)).toBe('broken')
+  expect(paneGroup('untested', true)).toBe('fresh')
+  expect(paneGroup('working', true)).toBe('fresh')
+  expect(paneGroup('untested', false)).toBe('untested')
+  expect(paneGroup('working', false)).toBe('working')
+})
+
+test('new and changed features lead the pane with their line counts, then Broken, Needs testing, and Working last', async ($, on) => {
+  const FOUR: FeatureMap = {
+    project: 'shop',
+    blocks: [
+      { id: 'cart', name: 'Cart', parent: null, files: ['src/cart/store.ts'], status: 'working' },
+      { id: 'mail', name: 'Mail', parent: null, files: ['src/mail/send.ts'] },
+      { id: 'core', name: 'Core', parent: null, files: ['src/lib/db.ts'], status: 'working' },
+      { id: 'pay', name: 'Pay', parent: null, files: ['src/pay/charge.ts'], status: 'broken', statusNote: 'card declined in the test' },
+    ],
+    edges: [],
+  }
+  const files = new Map<string, string>([
+    ['/work/shop/.codeblocks/map.json', JSON.stringify(FOUR)],
+    ['/work/shop/src/cart/store.ts', 'export const total = 0\nexport const items = []\n'],
+    ['/work/shop/src/pay/charge.ts', 'export const charge = () => 1\n'],
+  ])
+  let listing = ['src/cart/store.ts', 'src/mail/send.ts', 'src/lib/db.ts', 'src/pay/charge.ts']
+  mock.clock(on)
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: 1, isLink: false } }))
+  on('command.register', () => ({ value: { command: 'codeblocks' } }))
+  on('command.run', () => ({ text: '' }))
+  on('tool.register', () => ({ value: { tool: 'mcp__codeblocks-pane__update_blocks' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.root', () => ({ value: '/work/shop' }))
+  on('process.run', () => ({
+    value: { exitCode: 0, stdout: listing.join('\n'), stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+  }))
+  on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
+  on('fs.read', (_, e) => {
+    const text = files.get(e.path)
+    if (text === undefined) throw new Error('missing')
+
+    return { value: text }
+  })
+  on('fs.write', (_, e) => { files.set(e.path, e.text); return { value: undefined } })
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined as never }))
+  on('http.fetch', () => ({ value: { status: 404, ok: false, headers: {}, text: '' } }))
+  // The edit tools really change the file, as they do in a session.
+  on('tool.call', (_, e) => {
+    const call = e as unknown as { tool: string; file_path?: string; content?: string; old_string?: string; new_string?: string }
+    if (call.tool === 'Write' && call.file_path) files.set(call.file_path, call.content ?? '')
+    if (call.tool === 'Edit' && call.file_path) {
+      files.set(call.file_path, (files.get(call.file_path) ?? '').replace(call.old_string ?? '', call.new_string ?? ''))
+    }
+
+    return { result: {} }
+  })
+  on('tool.check', () => ({ decision: 'allow' as const }))
+  on('turn.complete', () => ({ text: '' }))
+
+  await $.session.start({ cwd: '/work/shop', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const refresh = () => $.command.run({ command: 'codeblocks', args: '', origin: { kind: 'composer' } } as never)
+  const saved = () => JSON.parse(files.get('/work/shop/.codeblocks/map.json') ?? '{}') as FeatureMap
+  // The group headings, top to bottom, each with what follows its name.
+  const groups = async () =>
+    (await ui.findAll({ type: 'Text' }))
+      .map(t => t.text)
+      .filter(t => /^● (New and changed|Broken|Needs testing|Working) /.test(t))
+      .map(t => t.replace(/^● /, ''))
+
+  // With nothing changed the first group is there and says so; Working is last.
+  expect(await groups()).toEqual([
+    'New and changed · 0 features',
+    'Broken · 1 feature',
+    'Needs testing · 1 feature',
+    'Working · 2 features',
+  ])
+  expect(await ui.find({ type: 'Text', text: 'Nothing new or changed since you last looked.' })).toBeDefined()
+
+  // An edit moves the feature to the first group, with the lines it took.
+  await $.tool.call({
+    tool: 'Edit',
+    file_path: '/work/shop/src/cart/store.ts',
+    old_string: 'export const total = 0\n',
+    new_string: 'export const total = 1\nexport const tax = 0.2\n',
+  })
+  expect(await groups()).toEqual([
+    'New and changed · 1 feature · +2 −1 lines',
+    'Broken · 1 feature',
+    'Needs testing · 1 feature',
+    'Working · 1 feature',
+  ])
+  expect(saved().blocks.find(b => b.id === 'cart')?.lines).toEqual({ 'src/cart/store.ts': { added: 2, removed: 1 } })
+  expect(await ui.find({ type: 'Text', text: '+2 −1 lines' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Since you last looked: 1 feature changed · \+2 −1 lines/ })).toBeDefined()
+  // It was green and is now untested, so it can be tested from where it sits.
+  expect(await ui.find({ key: 'test:cart' })).toBeDefined()
+
+  // A second edit to the same file adds to its count; a new file is all added lines.
+  await $.tool.call({
+    tool: 'Edit',
+    file_path: '/work/shop/src/cart/store.ts',
+    old_string: 'export const items = []\n',
+    new_string: '',
+  })
+  await $.tool.call({ tool: 'Write', file_path: '/work/shop/src/cart/coupon.ts', content: 'export const code = "X"\nexport const off = 5\nexport const max = 1\n' })
+  expect((await groups())[0]).toBe('New and changed · 1 feature · +5 −2 lines')
+  expect(saved().blocks.find(b => b.id === 'cart')?.lines).toEqual({
+    'src/cart/store.ts': { added: 2, removed: 2 },
+    'src/cart/coupon.ts': { added: 3, removed: 0 },
+  })
+
+  // A broken feature stays under Broken when it is edited: it shows its lines there.
+  await $.tool.call({ tool: 'Edit', file_path: '/work/shop/src/pay/charge.ts', old_string: '=> 1', new_string: '=> 2' })
+  expect((await groups()).slice(0, 2)).toEqual(['New and changed · 1 feature · +5 −2 lines', 'Broken · 1 feature'])
+  expect(await ui.find({ type: 'Text', text: '+1 −1 lines' })).toBeDefined()
+
+  // A file that appears on disk, made by something other than Claude's edit tools, is counted whole.
+  files.set('/work/shop/src/search/index.ts', 'export const find = () => []\nexport const rank = () => 0\n')
+  listing = [...listing, 'src/cart/coupon.ts', 'src/search/index.ts']
+  await refresh()
+  expect(saved().blocks.find(b => b.id === 'new-src-search')?.lines).toEqual({ 'src/search/index.ts': { added: 2, removed: 0 } })
+  expect((await groups())[0]).toBe('New and changed · 2 features · +7 −2 lines')
+
+  // The details list each file with its count first.
+  await ui.press({ key: 'block:cart' })
+  expect(await ui.find({ type: 'Text', text: /CHANGED SINCE YOU LAST LOOKED · \+5 −2 lines/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '+3  src/cart/coupon.ts' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '+2 −2  src/cart/store.ts' })).toBeDefined()
+
+  // "Mark as seen" clears the counts and the feature goes back to its status group.
+  await ui.press({ key: 'seen' })
+  expect(saved().blocks.find(b => b.id === 'cart')?.lines).toBeUndefined()
+  expect(await groups()).toEqual([
+    'New and changed · 1 feature · +2 lines',
+    'Broken · 1 feature',
+    'Needs testing · 2 features',
+    'Working · 1 feature',
+  ])
   await ui.unmount()
 })
 

@@ -10,10 +10,12 @@ It runs inside Claude Code itself: no website, no server, no browser.
 | `/codeblocks map folders` | Builds the map from the folder tree, without Claude |
 | `/codeblocks focus <feature>` | Keeps Claude inside one feature (`focus off` to release it) |
 | `/codeblocks test <feature>` | Has Claude test a feature and record the result (`test all` for every untested one) |
+| `/codeblocks report` | Shows the day's report: what was done, and where every feature stands |
 
-- **Features are buttons**, sorted into three groups by status: Working (green, tested),
-  Needs testing (yellow, built but unproven) and Broken (red). A feature takes the worst
-  status of its parts.
+- **Features are buttons**, in four groups, top to bottom: New and changed (what was added or
+  edited since you last looked, with the lines added and removed), Broken (red), Needs testing
+  (yellow, built but unproven) and Working (green, tested). A feature takes the worst status of
+  its parts. A broken feature stays under Broken even when it has changes.
 - **Press a button** to see that feature's log, its files and entrypoints, and its connections
   in plain words: what it **relies on**, and what **changing it affects**. Each name jumps
   to that feature.
@@ -45,6 +47,10 @@ It runs inside Claude Code itself: no website, no server, no browser.
   compares the project's files with the map: a new file joins the feature that owns its
   folder, a new folder becomes a feature tagged `NEW`, and files that are gone leave the map.
   **Mark as seen** clears a tag; so does a test. Naming and regrouping still take a **Re-map**.
+- **Lines added and removed.** Each new or changed feature shows a count like `+40 −3 lines`,
+  and the New and changed group shows the total. A changed line is one removed and one added,
+  as a diff counts it. Edits by Claude are counted as they happen and add up until the feature
+  is tested or marked as seen; a file that appears on disk some other way is counted whole.
 - **Stop, Pause, Continue.** **Stop** beside a feature ends that one test. When Test all has
   features waiting in line, **Pause** lets the tests in flight finish and starts none from
   the line, **Continue** resumes it, and **Stop all** ends everything.
@@ -55,6 +61,29 @@ It runs inside Claude Code itself: no website, no server, no browser.
   command stops failing there, and the feature then waits for a test. An error you paste into a
   message is caught the same way. An error that names no project file is not caught, and neither
   is one in a terminal Claude did not run.
+- **May be affected.** When a feature changes, the green features that rely on it are tagged
+  "may be affected by Cart", with a **Retest** button, until they are tested again.
+- **Checklist.** Each feature can have three to five plain-language checks that must all hold
+  for it to count as working. **Have Claude write the checklist** drafts them. A test reports
+  every check, and Claude cannot mark the feature working while one is unchecked or failed.
+  An edit to the feature unchecks them.
+- **Quick check.** A test saves the command that showed the feature works. At the end of every
+  turn that changed a feature, or one it relies on, CodeBlocks runs those commands again by
+  itself: no agent and no model call, so the colours are right seconds after the coding stops.
+  A command runs by itself only once it is allowed on your computer; one that arrives with a
+  map from someone else waits for **Let it run by itself**.
+- **Hand edits count.** In a git project, changes are measured against the project as it stood
+  when you last looked, so edits you or a script made are counted too, with true line counts.
+- **What changed here.** One press has Claude read a feature's changes and say in a few plain
+  lines what was added, what was removed and what looks unfinished or risky.
+- **Leftovers.** One look over the project, with no model, tags each feature with files nothing
+  imports, lines that say the work is unfinished (`TODO`, "not implemented") and code that is
+  in two files. It also flags a feature that grew by half or more in one go. **Have Claude
+  clean up** hands the list over, with the instruction to check before removing anything.
+- **Report.** `/codeblocks report`, or the **Report** button: one page for the day with what
+  was asked for and what it touched, what changed state, and where every feature stands. It is
+  written from the log at the end of every turn to `.codeblocks/reports/<day>.md`, and offered
+  at the start of the next day.
 - **Updates.** Claude Code updates plugins by itself only for marketplaces with auto-update
   on, and for one added from GitHub it is off until you turn it on: `/plugin`, Marketplaces,
   `codeblocks`, auto-update. With it on, new versions arrive at startup. Either way, the pane
@@ -66,8 +95,8 @@ It runs inside Claude Code itself: no website, no server, no browser.
   mapping by folders does not.
 
 State is plain files in your project, under `.codeblocks/`: `map.json` (blocks, files, status,
-connections), `log.json` (each block's log), `notes/` (each block's notes) and `focus.json` (the
-focused block, if any).
+connections), `log.json` (each block's log), `notes/` (each block's notes), `reports/` (a page per
+day) and `focus.json` (the focused block, if any).
 
 ## Install
 

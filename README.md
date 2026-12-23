@@ -68,15 +68,17 @@ In the desktop app, where `/plugin` does not run: click **+** next to the prompt
 
 ### A map with a status on every feature
 
-Features are buttons, sorted into three groups:
+Features are buttons, in four groups, top to bottom:
 
 | Group | Meaning |
 |---|---|
-| **Working** (green) | Something was run and it passed |
-| **Needs testing** (yellow) | Built, but not proven |
+| **New and changed** | Added or edited since you last looked, with the lines added and removed |
 | **Broken** (red) | A test or a command failed |
+| **Needs testing** (yellow) | Built, but not proven |
+| **Working** (green) | Something was run and it passed |
 
-A feature takes the worst status of its parts. Green does not last forever: when Claude edits
+What needs your eyes comes first and what works comes last. A broken feature stays under
+Broken even when it has changes. A feature takes the worst status of its parts. Green does not last forever: when Claude edits
 a file of a Working feature, the feature goes back to Needs testing.
 
 Press a feature to see its log, its files and entrypoints, and its connections in plain words:
@@ -159,6 +161,63 @@ the map:
 **Mark as seen** clears a tag; so does a test. Renaming and regrouping features still takes a
 **Re-map**.
 
+Everything tagged this way is gathered in the first group, **New and changed**, so one look
+shows what the agents added. Each feature there shows a count like `+40 −3 lines`, and the
+group shows the total. A changed line is one removed and one added, as a diff counts it.
+Edits by Claude are counted as they happen. In a git project the count is then measured
+against the project as it stood when you last looked, so edits you or a script made are
+counted too, and a line rewritten three times counts once.
+
+### Lights that are right when the coding stops
+
+A test saves the command that showed a feature works. At the end of every turn that changed a
+feature, or one it relies on, CodeBlocks runs those commands again by itself. There is no agent
+and no model call, so features turn green or red seconds after Claude stops typing.
+
+- Features that share a command share one run.
+- A failure that names a file moves that feature to Broken, with the error on it.
+- A command runs by itself only once it is allowed on your computer. One that arrives with a
+  map from someone else waits until you press **Let it run by itself**.
+
+### What a change may have reached
+
+When a feature changes, the green features that rely on it are tagged "may be affected by
+Cart", with a **Retest** button, until they are tested again. Agents break things one feature
+away from where they worked more often than in the feature itself.
+
+### A checklist per feature
+
+Each feature can have three to five checks in plain words that must all hold for it to count
+as working. **Have Claude write the checklist** drafts them. A test has to report every check,
+and Claude cannot mark the feature working while one is unchecked or failed. An edit to the
+feature unchecks them. This is what stops an agent from quietly dropping part of a feature and
+still reporting success.
+
+### What changed, in plain words
+
+**What changed here** has Claude read a feature's changes and say in a few lines what was
+added, what was removed and what looks unfinished or risky. The summary stays on the feature
+until it changes again.
+
+### Leftovers
+
+One look over the whole project, with no model, tags each feature with:
+
+- files nothing imports
+- lines that say the work is not finished: `TODO`, "not implemented"
+- the same code in two files
+- a feature that grew by half or more in one go
+
+**Have Claude clean up** hands the list to Claude, with the instruction to check each file is
+truly unused before removing it. The look runs after every turn that changed code.
+
+### A report for the day
+
+`/codeblocks report`, or the **Report** button, shows one page: what was asked for and what it
+touched, what changed state, and where every feature stands. It is written from the log, so it
+costs nothing, and it is saved to `.codeblocks/reports/` at the end of every turn. The next
+day's first session offers the one from the day before.
+
 ### A log per feature
 
 The log records every edit Claude makes to a feature's files, every status change, every
@@ -173,6 +232,7 @@ caught error, every note and every focus.
 | `/codeblocks map folders` | Builds the map from the folder tree, without Claude |
 | `/codeblocks focus <feature>` | Keeps Claude inside one feature (`focus off` to release it) |
 | `/codeblocks test <feature>` | Has Claude test a feature and record the result (`test all` for every untested one) |
+| `/codeblocks report` | Shows the day's report: what was done, and where every feature stands |
 
 Claude also gets a tool, `update_blocks`, to record a feature's status, a log note and what
 it learned.
@@ -186,6 +246,7 @@ Everything is in `.codeblocks/` in your project, as plain files you can read, ed
 | `map.json` | Features, their files, status and connections |
 | `log.json` | Each feature's log |
 | `notes/` | Each feature's notes, and `testing.md` |
+| `reports/` | One page per day |
 | `focus.json` | The focused feature, if any |
 
 A saved map opens with no connection. Building the map with Claude needs one; mapping by
@@ -200,6 +261,12 @@ This repository has its own `.codeblocks/` folder, the map of CodeBlocks itself,
 - An error in a terminal or dev server that Claude did not start is not seen, unless you paste
   it into a message.
 - A caught error clears by itself only when the same command runs again and passes there.
+- A quick check is only as good as its command. A feature with no saved command stays yellow
+  after a change until you test it.
+- "Nothing imports this file" is a lead, not a verdict: a file a framework, a config or a
+  script starts can look unused. Only languages whose imports the scan follows are judged.
+- Without git, hand edits to existing files are not seen, and line counts add up over
+  Claude's edits.
 - A feature is whatever the map says it is. If the grouping is off, press **Re-map**, or edit
   `.codeblocks/map.json`.
 
@@ -224,8 +291,8 @@ Either way, the pane looks at GitHub at most once a week and says when a newer v
 .claude-plugin/marketplace.json
 plugins/codeblocks-pane/
   hooks/   register.tsx (the pane and its hooks)  graph.ts (map rules)
-           scan.ts  mapping.ts (building the map)
-  tests/   pane.test.tsx
+           scan.ts  mapping.ts (building the map)  leftovers.ts (unused, unfinished, copied)
+  tests/   pane.test.tsx  more.test.tsx
   types/   index.d.ts
 scripts/release.sh
 docs/   the screenshots in this README
@@ -242,7 +309,7 @@ claude plugin validate .
 Release a new version:
 
 ```
-scripts/release.sh 0.5.0 "What changed"
+scripts/release.sh 0.6.0 "What changed"
 ```
 
 It sets the version, runs the checks, commits, tags and pushes. The version number is what
