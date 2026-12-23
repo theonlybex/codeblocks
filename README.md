@@ -13,34 +13,12 @@ with a button.
 There is no website and no server. The map is drawn inside Claude Code, and everything it
 knows lives in plain files in your project.
 
-```
- Shop                                                       Re-map
+<p align="center">
+  <img src="docs/pane.png" width="380" alt="The CodeBlocks pane showing the Working group of a mapped project: three features, each with its parts as green buttons that show their status and file count">
+</p>
 
- ● Working · 2 features
- ┌───────────────────────────────────────┐
- │ Sign in                               │
- └───────────────────────────────────────┘
- ┌───────────────────────────────────────┐
- │ Catalog                               │   editing src/catalog/list.ts
- └───────────────────────────────────────┘
-
- ● Needs testing · 2 features                             Test all
- ┌───────────────────────────────────────┐
- │ Checkout                     changed  │   Test this feature
- └───────────────────────────────────────┘
- ┌───────────────────────────────────────┐
- │ Search                           NEW  │   Testing            Stop
- └───────────────────────────────────────┘
-
- ● Broken · 1 feature
- ┌───────────────────────────────────────┐
- │ Cart                                  │   Have Claude fix it
- │ Error · TypeError: total is not a fu… │
- │ src/cart/store.ts:31                  │
- └───────────────────────────────────────┘
-```
-
-*A sketch of the pane, not a screenshot.*
+*The Working group of a mapped project. Each feature shows its parts, its status and how many
+files it holds. Needs testing and Broken sit below it, with the buttons to test and fix.*
 
 ## Contents
 
@@ -236,6 +214,7 @@ plugins/codeblocks-pane/
   tests/   pane.test.tsx
   types/   index.d.ts
 scripts/release.sh
+docs/pane.png   the screenshot in this README
 .codeblocks/   this project's own map
 ```
 
