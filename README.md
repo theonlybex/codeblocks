@@ -98,6 +98,13 @@ finish, **Continue** resumes it, and **Stop all** ends everything.
 
 Tell the agents how your project is tested in `.codeblocks/notes/testing.md`.
 
+<p align="center">
+  <img src="docs/pane-testing.png" width="520" alt="The Needs testing group: a Test all button, one feature with a test running and a Stop button under it, and another feature with a Test this feature button beside it">
+</p>
+
+*A test in flight on one feature, with **Stop**, while the next one waits for its
+**Test this feature** press.*
+
 ### Errors caught for you
 
 When a command Claude runs prints an error that names a file of your project (a failing test,
@@ -110,6 +117,13 @@ command it came from.
   for a test.
 - **Dismiss** clears it by hand.
 - An error you paste into a message is caught the same way.
+
+<p align="center">
+  <img src="docs/pane-broken.png" width="520" alt="The Broken group: a feature with the caught error and the file and line on its button, a Have Claude fix it button, and its details with the error, the place and the command it came from">
+</p>
+
+*A caught error on a feature's button, and in its details: the error, the place and the
+command it came from.*
 
 ### What is happening right now
 
@@ -214,7 +228,7 @@ plugins/codeblocks-pane/
   tests/   pane.test.tsx
   types/   index.d.ts
 scripts/release.sh
-docs/pane.png   the screenshot in this README
+docs/   the screenshots in this README
 .codeblocks/   this project's own map
 ```
 
