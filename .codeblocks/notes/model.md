@@ -8,3 +8,4 @@
 - `featureIndex` deliberately leaves status out, so the instructions only change when the map does.
 - 2026-12-18: `findFaults` has a loose pattern for a command that failed and a strict one for output of a command that exited 0 or text someone typed. In strict mode a line where code sits between the place and the error word is treated as a search result, not a report.
 - 2026-12-23: A Python traceback quotes each frame's code, and that code often names an error (`raise ValueError(...)`, a comment). isQuotedCode skips those lines; without it the quoted line was taken as the error text.
+- 2026-12-24: readFlagRun finds a flag by its test's name in the runner output. For the reason it failed, it reads the lines under that name up to the next test and prefers Expected/Received lines over a bare error line.

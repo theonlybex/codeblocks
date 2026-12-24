@@ -28,13 +28,19 @@ It runs inside Claude Code itself: no website, no server, no browser.
   or press **Have Claude write the notes**.
 - **The log** records every edit Claude makes to the feature's files (with the request it was
   working on), every status change, every note and every focus.
-- **Status** is set by you, with three buttons, or by Claude through the `update_blocks` tool.
+- **Status.** A feature is green only while its checkflags pass. Nobody sets green by hand,
+  not you and not Claude. You can mark a feature as needing a test or as broken.
+- **Checkflags.** A flag is a unit test placed at one moving part of a feature: a way in, a way
+  out, or one thing it does, bad input included. It knows what the feature is expected to do
+  there and compares that with what happened. Flags live in your project's own test files.
+  A feature with no flags is yellow and tagged `no flags`.
 - **Test a feature.** Beside every feature in Needs testing is a **Test this feature** button
-  (`/codeblocks test <feature>`). Each press starts its own background Claude agent, so you
-  can set several features testing at once. The agent works out how the project is tested,
-  runs it, and records the result: green only when something was actually run and passed, red
-  with the failing command, or still yellow with "Could not test:" and the reason. It tests
-  and reports; it does not change code. **Test all** (`/codeblocks test all`) starts four at a
+  (`/codeblocks test <feature>`). For a feature with no flags it starts a background Claude
+  agent that places them: it lists the feature's moving parts, writes one flag at each, fakes
+  what is outside the feature so the flags run offline in seconds, and records them with the
+  one command that runs them. The plugin then runs that command itself and colours the
+  feature from what each flag reported. For a feature that already has its flags, the button
+  just runs them: no agent, no tokens. **Test all** (`/codeblocks test all`) starts four at a
   time and keeps the rest in line. Tell the agents how your project is tested in
   `.codeblocks/notes/testing.md`.
 - **Green expires.** When Claude edits a file of a green feature, the feature goes back to
@@ -62,16 +68,27 @@ It runs inside Claude Code itself: no website, no server, no browser.
   message is caught the same way. An error that names no project file is not caught, and neither
   is one in a terminal Claude did not run.
 - **May be affected.** When a feature changes, the green features that rely on it are tagged
-  "may be affected by Cart", with a **Retest** button, until they are tested again.
-- **Checklist.** Each feature can have three to five plain-language checks that must all hold
-  for it to count as working. **Have Claude write the checklist** drafts them. A test reports
-  every check, and Claude cannot mark the feature working while one is unchecked or failed.
-  An edit to the feature unchecks them.
-- **Quick check.** A test saves the command that showed the feature works. At the end of every
-  turn that changed a feature, or one it relies on, CodeBlocks runs those commands again by
-  itself: no agent and no model call, so the colours are right seconds after the coding stops.
-  A command runs by itself only once it is allowed on your computer; one that arrives with a
-  map from someone else waits for **Let it run by itself**.
+  "may be affected by Cart", with a **Retest** button that runs their flags, until they are tested again.
+- **In the details.** Pressing a feature opens a short index, not a long page: one line for
+  each kind of thing known about it (Checkflags, Changes, Leftovers, Connections, Notes, Log,
+  Files), with its headline beside it, like `4 of 4 passed` or the latest log entry. Press a
+  line to open what is behind it. What you open stays open on the next feature and in the
+  next session; **Show all** opens everything. Errors, and flags that failed, are open
+  already. Each flag is a row with its state (`✓ passed`, `✕ failed`, `○ not run`); press one
+  to see what it checks and what it expects, and for a failed one what it got.
+- **Flags run by themselves.** At the end of every turn that changed a feature, CodeBlocks
+  runs that feature's flags again: no agent and no model call, so the colours are right
+  seconds after the coding stops. Only the feature that was touched; what relies on it is
+  tagged "may be affected". A command runs by itself only once it is allowed on your
+  computer; one that arrives with a map from someone else waits for **Let them run by itself**.
+- **The fix loop.** **Have Claude fix it** on a broken feature focuses Claude there and hands it
+  only what failed: what each flag expects and what it got. When Claude finishes, the flags
+  run again. While any still fails Claude is asked again, up to three tries, then the loop
+  stops and says so. A message of your own, or **Stop**, ends it.
+- **Send a wave.** One button runs every feature's flags again, one feature after the other
+  from the top of the pane down. While it runs, snow falls behind the pane: small white
+  pixels, each at its own speed. Features stay where they are and take their new colour as
+  the wave reaches them. Features with no flags are passed over. No tokens.
 - **Hand edits count.** In a git project, changes are measured against the project as it stood
   when you last looked, so edits you or a script made are counted too, with true line counts.
 - **What changed here.** One press has Claude read a feature's changes and say in a few plain

@@ -6,6 +6,9 @@ import { commandShown, computeLevel, featureIndex, findFaults, indexMap, lineDel
 import { assemble, draftsFromFolders, parseDrafts } from '../hooks/mapping'
 import { analyze, readAliases } from '../hooks/scan'
 
+// A flag that passed: what a feature needs to start out green.
+const PASSED = { name: 'It works', checks: 'It does its job.', expects: 'The right answer.', file: 'tests/it.test.ts', test: 'it works', state: 'passed' as const }
+
 const PANE = {
   plugin: 'codeblocks-pane',
   component: 'Pane',
@@ -24,10 +27,10 @@ const MAP: FeatureMap = {
   project: 'shop',
   blocks: [
     { id: 'auth', name: 'Auth', parent: null, summary: 'Who the user is.', files: [] },
-    { id: 'auth.login', name: 'Login', parent: 'auth', summary: 'Login form.', files: ['src/auth/login.tsx'], entrypoints: ['POST /api/login'], status: 'working' },
+    { id: 'auth.login', name: 'Login', parent: 'auth', summary: 'Login form.', files: ['src/auth/login.tsx'], entrypoints: ['POST /api/login'], status: 'working', flags: [PASSED] },
     { id: 'auth.session', name: 'Session', parent: 'auth', files: ['src/auth/session.ts'] },
     { id: 'cart', name: 'Cart', parent: null, summary: 'The basket.', files: ['src/cart/store.ts'], status: 'broken' },
-    { id: 'core', name: 'Core', parent: null, files: ['src/lib/db.ts', 'src/lib/ui.tsx'], status: 'working' },
+    { id: 'core', name: 'Core', parent: null, files: ['src/lib/db.ts', 'src/lib/ui.tsx'], status: 'working', flags: [PASSED] },
   ],
   edges: [
     { from: 'auth.login', to: 'auth.session', weight: 2 },
@@ -80,6 +83,10 @@ function emptyProject(on: On, written: Map<string, string>) {
 }
 
 const USAGE = { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
+
+// Every part of a feature's details is open, as for someone who pressed "Show all".
+const openAll = (on: On) =>
+  on('store.get', (_, e) => ({ value: ((e as unknown as { key: string }).key === 'sections' ? '["all"]' : undefined) as never }))
 
 test('a level shows features with their parts, each with a rolled-up status', () => {
   const idx = indexMap(MAP)
@@ -152,6 +159,7 @@ test('every block is a button; pressing one shows its status and log, and marks 
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: '/work/shop' }))
+  openAll(on)
   on('fs.exists', (_, e) => ({ value: e.path.endsWith('map.json') }))
   on('fs.read', () => ({ value: onDisk }))
   on('fs.write', (_, e) => { written.set(e.path, e.text); return { value: undefined } })
@@ -187,10 +195,12 @@ test('every block is a button; pressing one shows its status and log, and marks 
   expect(await ui.find({ type: 'Text', text: /Needs testing · 1 feature/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Broken · 1 feature/ })).toBeDefined()
 
-  await ui.press({ key: 'status:working' })
-  expect(await ui.find({ type: 'Text', text: /You: Marked working/ })).toBeDefined()
+  // Green is not given by hand: only its flags make a feature working.
+  expect(await ui.find({ key: 'status:working' })).toBeUndefined()
+  await ui.press({ key: 'status:untested' })
+  expect(await ui.find({ type: 'Text', text: /You: Marked needs testing/ })).toBeDefined()
   const saved = JSON.parse(written.get('/work/shop/.codeblocks/map.json') ?? '{}') as FeatureMap
-  expect(saved.blocks.find(b => b.id === 'cart')?.status).toBe('working')
+  expect(saved.blocks.find(b => b.id === 'cart')?.status).toBe('untested')
 
   // An edit Claude makes to a file of the block is logged with the request.
   await $.prompt.submit({ text: 'fix the cart total', wait: true, origin: { kind: 'composer' } })
@@ -297,6 +307,7 @@ test('focus: one press keeps Claude in a feature, with its context and an ask be
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: '/work/shop' }))
+  openAll(on)
   on('fs.exists', (_, e) => ({ value: e.path.endsWith('map.json') || written.has(e.path) }))
   on('fs.read', () => ({ value: JSON.stringify(MAP) }))
   on('fs.write', (_, e) => { written.set(e.path, e.text); return { value: undefined } })
@@ -355,6 +366,7 @@ test('notes: handed over the first time Claude opens a file of a feature, parent
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: '/work/shop' }))
+  openAll(on)
   on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
   on('fs.read', (_, e) => {
     const text = files.get(e.path)
@@ -437,7 +449,7 @@ test('testing: each press starts its own agent, shown live beside the feature, m
     blocks: [
       { id: 'cart', name: 'Cart', parent: null, summary: 'The basket.', files: ['src/cart/store.ts'] },
       { id: 'mail', name: 'Mail', parent: null, files: ['src/mail/send.ts'] },
-      { id: 'core', name: 'Core', parent: null, files: ['src/lib/db.ts'], status: 'working' },
+      { id: 'core', name: 'Core', parent: null, files: ['src/lib/db.ts'], status: 'working', flags: [PASSED] },
     ],
     edges: [],
   }
@@ -454,6 +466,7 @@ test('testing: each press starts its own agent, shown live beside the feature, m
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: '/work/shop' }))
+  openAll(on)
   on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
   on('fs.read', (_, e) => {
     const text = files.get(e.path)
@@ -464,6 +477,12 @@ test('testing: each press starts its own agent, shown live beside the feature, m
   on('fs.write', (_, e) => { files.set(e.path, e.text); return { value: undefined } })
   on('tool.call', () => ({ result: {} }))
   on('turn.complete', () => ({ text: '' }))
+  on('process.run', (_, e) => {
+    const argv = (e as unknown as { argv: string[] }).argv
+    const isFlags = argv[0] === 'sh' && argv[2] === 'npm test -- cart'
+
+    return { value: { exitCode: isFlags ? 0 : 1, stdout: isFlags ? ' ✓ adds an item' : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
   on('agent.report', (_, e) => ({ text: e.text }))
   on('agent.spawn', (_, e) => {
     briefs.push(e.prompt)
@@ -506,7 +525,8 @@ test('testing: each press starts its own agent, shown live beside the feature, m
   expect(briefs[0]).toContain('The feature is "Cart" (`cart`)')
   expect(briefs[0]).toContain('src/cart/store.ts')
   expect(briefs[0]).toContain('Run `npm test`.')
-  expect(briefs[0]).toContain('"working" only when you ran something and saw it pass')
+  expect(briefs[0]).toContain('Place one flag at each: a unit test')
+  expect(briefs[0]).toContain('Never bend a flag to make it pass')
   expect(await labels()).toContain('Testing Cart · starting…')
   // Where the Test button was, there is now a way to stop this one test.
   expect(await ui.find({ key: 'test:cart' })).toBeUndefined()
@@ -533,8 +553,15 @@ test('testing: each press starts its own agent, shown live beside the feature, m
     tool: 'mcp__codeblocks-pane__update_blocks',
     tool_use_id: 'toolu_3',
     agentId: 'agent-1',
-    updates: [{ block: 'cart', status: 'working', note: 'npm test -- cart: 4 passed', learned: 'Test with `npm test -- cart`.' }],
-  })
+    // The agent places the flags and names the command; the plugin runs it and colours the feature.
+    updates: [{
+      block: 'cart',
+      note: 'placed on the total',
+      learned: 'Test with `npm test -- cart`.',
+      flags: [{ name: 'Adding an item', checks: 'Adding an item raises the total.', expects: 'The total grows by the price.', file: 'tests/cart.test.ts', test: 'adds an item' }],
+      command: 'npm test -- cart',
+    }],
+  } as never)
   const reply = await report('agent-1', 'Recorded cart as working.')
   expect(reply.consumed).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Working · 2 features/ })).toBeDefined()
@@ -580,6 +607,7 @@ test('test all starts a few at once and keeps the rest in line, which Pause hold
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: '/work/big' }))
+  openAll(on)
   on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
   on('fs.read', (_, e) => {
     const text = files.get(e.path)
@@ -630,7 +658,7 @@ test('keeping up: edits and new files show as changed or new, tests can be pause
     blocks: [
       { id: 'cart', name: 'Cart', parent: null, summary: 'The basket.', files: ['src/cart/store.ts'] },
       { id: 'mail', name: 'Mail', parent: null, files: ['src/mail/send.ts'] },
-      { id: 'core', name: 'Core', parent: null, files: ['src/lib/db.ts'], status: 'working' },
+      { id: 'core', name: 'Core', parent: null, files: ['src/lib/db.ts'], status: 'working', flags: [PASSED] },
     ],
     edges: [{ from: 'cart', to: 'core', weight: 1 }, { from: 'mail', to: 'core', weight: 1 }],
   }
@@ -662,7 +690,7 @@ test('keeping up: edits and new files show as changed or new, tests can be pause
     return { value: text }
   })
   on('fs.write', (_, e) => { files.set(e.path, e.text); return { value: undefined } })
-  on('store.get', () => ({ value: undefined }))
+  openAll(on)
   on('store.set', () => ({ value: undefined as never }))
   on('http.fetch', () => ({
     value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ version: '0.9.0' }) },
@@ -715,7 +743,7 @@ test('keeping up: edits and new files show as changed or new, tests can be pause
 
   // "Mark as seen" clears the tag.
   await ui.press({ key: 'block:cart' })
-  expect(await ui.find({ type: 'Text', text: /CHANGED SINCE YOU LAST LOOKED/ })).toBeDefined()
+  expect(await ui.find({ key: 'sec:changes' })).toBeDefined()
   await ui.press({ key: 'seen' })
   expect(saved().blocks.find(b => b.id === 'cart')?.changed).toBeUndefined()
   await ui.press({ key: 'block:cart' })
@@ -771,9 +799,9 @@ test('new and changed features lead the pane with their line counts, then Broken
   const FOUR: FeatureMap = {
     project: 'shop',
     blocks: [
-      { id: 'cart', name: 'Cart', parent: null, files: ['src/cart/store.ts'], status: 'working' },
+      { id: 'cart', name: 'Cart', parent: null, files: ['src/cart/store.ts'], status: 'working', flags: [PASSED] },
       { id: 'mail', name: 'Mail', parent: null, files: ['src/mail/send.ts'] },
-      { id: 'core', name: 'Core', parent: null, files: ['src/lib/db.ts'], status: 'working' },
+      { id: 'core', name: 'Core', parent: null, files: ['src/lib/db.ts'], status: 'working', flags: [PASSED] },
       { id: 'pay', name: 'Pay', parent: null, files: ['src/pay/charge.ts'], status: 'broken', statusNote: 'card declined in the test' },
     ],
     edges: [],
@@ -804,7 +832,7 @@ test('new and changed features lead the pane with their line counts, then Broken
     return { value: text }
   })
   on('fs.write', (_, e) => { files.set(e.path, e.text); return { value: undefined } })
-  on('store.get', () => ({ value: undefined }))
+  openAll(on)
   on('store.set', () => ({ value: undefined as never }))
   on('http.fetch', () => ({ value: { status: 404, ok: false, headers: {}, text: '' } }))
   // The edit tools really change the file, as they do in a session.
@@ -887,7 +915,8 @@ test('new and changed features lead the pane with their line counts, then Broken
 
   // The details list each file with its count first.
   await ui.press({ key: 'block:cart' })
-  expect(await ui.find({ type: 'Text', text: /CHANGED SINCE YOU LAST LOOKED · \+5 −2 lines/ })).toBeDefined()
+  // The line of the index says how much changed; behind it, each file.
+  expect(await ui.find({ type: 'Text', text: /^(new · )?2 files · \+5 −2 lines$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '+3  src/cart/coupon.ts' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '+2 −2  src/cart/store.ts' })).toBeDefined()
 
@@ -1012,9 +1041,9 @@ test('a failing command moves the feature it names to Broken with the error on i
   const TWO: FeatureMap = {
     project: 'shop',
     blocks: [
-      { id: 'cart', name: 'Cart', parent: null, summary: 'The basket.', files: ['src/cart/store.ts'], status: 'working' },
-      { id: 'mail', name: 'Mail', parent: null, files: ['src/mail/send.ts'], status: 'working' },
-      { id: 'core', name: 'Core', parent: null, files: ['src/lib/db.ts'], status: 'working' },
+      { id: 'cart', name: 'Cart', parent: null, summary: 'The basket.', files: ['src/cart/store.ts'], status: 'working', flags: [PASSED] },
+      { id: 'mail', name: 'Mail', parent: null, files: ['src/mail/send.ts'], status: 'working', flags: [PASSED] },
+      { id: 'core', name: 'Core', parent: null, files: ['src/lib/db.ts'], status: 'working', flags: [PASSED] },
     ],
     edges: [],
   }
@@ -1041,7 +1070,7 @@ test('a failing command moves the feature it names to Broken with the error on i
     return { value: text }
   })
   on('fs.write', (_, e) => { files.set(e.path, e.text); return { value: undefined } })
-  on('store.get', () => ({ value: undefined }))
+  openAll(on)
   on('store.set', () => ({ value: undefined as never }))
   on('http.fetch', () => { throw new Error('offline') })
   on('prompt.submit', (_, e) => { prompts.push({ text: e.text, context: (e.context ?? []).join('\n') }); return { text: e.text } })
@@ -1129,7 +1158,7 @@ test('a failing command moves the feature it names to Broken with the error on i
   expect(block('core')?.error?.from).toBe('you')
   expect(prompts.at(-1)?.context).toMatch(/points at the feature "Core"/)
   // A verdict replaces the caught error.
-  await $.tool.run({ tool: 'mcp__codeblocks-pane__update_blocks', tool_use_id: 't1', updates: [{ block: 'core', status: 'working', note: 'started the app, it connects' }] } as never)
-  expect(block('core')?.status).toBe('working')
+  await $.tool.run({ tool: 'mcp__codeblocks-pane__update_blocks', tool_use_id: 't1', updates: [{ block: 'core', status: 'untested', note: 'started the app, it connects' }] } as never)
+  expect(block('core')?.status).toBe('untested')
   expect(block('core')?.error).toBeUndefined()
 })

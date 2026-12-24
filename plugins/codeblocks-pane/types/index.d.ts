@@ -20,14 +20,27 @@ export type Fault = {
 // changed is one removed and one added.
 export type LineCount = { added: number; removed: number }
 
-// One thing that must hold for a feature to count as working, in plain words.
-// No state means nobody has checked it since the feature last changed.
-// `stale`: the feature was edited after the check was made, so its result no
-// longer counts until it is checked again.
-export type Check = { text: string; state?: 'passed' | 'failed'; note?: string; stale?: boolean }
+// A checkflag: a unit test placed at one moving part of a feature. It knows
+// what the feature is expected to do there, and a run compares that with what
+// happened. `file` and `test` name the test that carries it; a flag without
+// them is words only, and does not count.
+// No state means it has not been run on the code as it stands. `stale`: the
+// feature was edited after the run, so its result no longer counts.
+export type Flag = {
+  name: string
+  checks: string
+  expects: string
+  file?: string
+  // The test's name, as the runner prints it.
+  test?: string
+  state?: 'passed' | 'failed'
+  // What happened instead, from the run that failed.
+  got?: string
+  stale?: boolean
+}
 
-// The command that showed the feature works, kept so it can be run again
-// without an agent.
+// The command that runs the feature's flags, kept so the plugin can run it
+// again without an agent.
 export type Proof = { command: string; at: string }
 
 // A line that says the code is not finished: a TODO, a "not implemented".
@@ -58,7 +71,7 @@ export type Block = {
   // Features this one relies on that changed after it was last tested: it may
   // be affected. Block ids.
   ripple?: string[]
-  checks?: Check[]
+  flags?: Flag[]
   proof?: Proof
   // What changed, in plain words, written from the diff.
   changeNote?: { text: string; at: string }
@@ -124,8 +137,27 @@ export type Tests = {
   stopped: string[]
 }
 
-// A feature's saved command being run again by the plugin itself.
+// A feature's flags being run by the plugin itself.
 export type Quick = { state: 'running' | 'passed' | 'failed' | 'unrun'; command: string; at: number; note?: string }
+
+// A feature Claude is kept on until its flags pass: which try this is, and
+// the focus to put back when it ends.
+export type Fixing = { block: string; tries: number; focusBefore: string | null }
+
+// A wave in flight: every feature's flags run again, one feature after the
+// other, down the pane, while snow falls behind it. `at` is the place in
+// `order` the wave has reached. Nothing in the pane moves while it runs:
+// `groups` is where each feature sat when the wave began, and `held` what each
+// block showed then that a result could add or take away (the button beside
+// it, its "may be affected" line). Only the colours change, until it is over.
+export type Wave = {
+  order: string[]
+  at: number
+  groups: Record<string, string>
+  held: Record<string, { slot: string; ripple: string }>
+  // Errors caught when it began: the line that counts them stays as it was.
+  faults: number
+}
 
 // A newer version on GitHub than the one installed, if any.
 export type Release = { current: string; latest: string } | null
@@ -160,6 +192,12 @@ declare module 'claude-code' {
       release: Release
       // Quick checks in flight or just finished, by block id.
       quick: Shaped<Record<string, Quick>>
+      fixing: Shaped<Fixing | null>
+      wave: Shaped<Wave | null>
+      // The flag opened in the details, as `<block id>#<its place>`, or ''.
+      openFlag: string
+      // The parts of a feature's details that are open, by name; 'all' for every one.
+      openSections: string[]
       // Blocks edited in the turn in hand: what the re-check at its end starts from.
       touched: string[]
       // Commands this person allowed the plugin to run by itself, as `<root>\n<command>`.

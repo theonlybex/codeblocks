@@ -73,9 +73,9 @@ Features are buttons, in four groups, top to bottom:
 | Group | Meaning |
 |---|---|
 | **New and changed** | Added or edited since you last looked, with the lines added and removed |
-| **Broken** (red) | A test or a command failed |
-| **Needs testing** (yellow) | Built, but not proven |
-| **Working** (green) | Something was run and it passed |
+| **Broken** (red) | A flag or a command failed |
+| **Needs testing** (yellow) | Built, but not proven: no flags yet, or flags that have not run on the code as it stands |
+| **Working** (green) | It has checkflags, and every one of them passed |
 
 What needs your eyes comes first and what works comes last. A broken feature stays under
 Broken even when it has changes. A feature takes the worst status of its parts. Green does not last forever: when Claude edits
@@ -84,17 +84,50 @@ a file of a Working feature, the feature goes back to Needs testing.
 Press a feature to see its log, its files and entrypoints, and its connections in plain words:
 what it **relies on**, and what **changing it affects**. Each name jumps to that feature.
 
-### Tests, one agent per feature
+### Checkflags: unit tests at every moving part
 
-**Test this feature** starts its own background Claude agent, so you can set several features
-testing at once. The agent works out how the project is tested, runs it, and records the
-result:
+A feature is green only while its **checkflags** pass. A flag is a unit test placed at one
+moving part of a feature: a way in, a way out, or one thing it does, bad input included. It
+knows what the feature is expected to do there and compares that with what happened. Flags
+live in your project's own test files, so they are checked against the real code and cost
+nothing to run. Nobody sets green by hand, not you and not Claude. A feature with no flags is
+yellow and tagged `no flags`.
 
-- green, only when something was actually run and passed
-- red, with the command that failed
-- still yellow, with "Could not test:" and the reason
+**Test this feature** places them. It starts its own background Claude agent, so several
+features can be flagged at once. The agent:
 
-It tests and reports; it does not change code. **Test all** starts four at a time and keeps the
+- lists the feature's moving parts, starting from the ones the map already knows from the imports
+- writes one flag at each, in the test framework your project already uses
+- fakes what is outside the feature, so the flags run offline in seconds
+- records each flag with what it checks and what it expects, and the one command that runs them
+
+The plugin then runs that command itself and colours the feature from what each flag
+reported. Tokens are spent once, when the flags are placed. For a feature that already has
+its flags, the same button just runs them, with no agent.
+
+In a feature's details, under **Checkflags**, each flag is a row with its state: `✓ passed`,
+`✕ failed`, `○ not run`. Press one to see what it checks and what it expects. A failed flag is
+open already, with what it got where it expected something else.
+
+### Details you can scan
+
+Pressing a feature opens a short index, not a long page. There is one line for each kind of
+thing known about it, with its headline beside it:
+
+```
+▸ CHECKFLAGS       4 of 4 passed
+▸ CHANGES          2 files · +40 −3 lines
+▸ CONNECTIONS      relies on 2 · affects 1
+▸ NOTES            Pure functions only: no state.
+▸ LOG              24 Dec 13:02 · Marked working: all 4 flags passed
+▸ FILES            6 files · 2 entrypoints
+```
+
+Press a line to open what is behind it. What you open stays open on the next feature you
+look at and in the next session, so the thing you always check is always there. **Show all**
+opens every line. Errors, and flags that failed, are open without a press.
+
+The agent adds test files and reports; it does not change the feature's code. **Test all** starts four at a time and keeps the
 rest in line. **Stop** ends one test, **Pause** holds the line while the tests in flight
 finish, **Continue** resumes it, and **Stop all** ends everything.
 
@@ -114,7 +147,7 @@ a compiler error, a stack trace), the feature that owns the file moves to **Brok
 button shows the error line and the place, and its details show the lines around it and the
 command it came from.
 
-- **Have Claude fix it** hands Claude the error and the command to run again.
+- **Have Claude fix it** hands Claude the error and starts the fix loop (below).
 - The mark clears by itself when the same command stops failing there. The feature then waits
   for a test.
 - **Dismiss** clears it by hand.
@@ -168,30 +201,39 @@ Edits by Claude are counted as they happen. In a git project the count is then m
 against the project as it stood when you last looked, so edits you or a script made are
 counted too, and a line rewritten three times counts once.
 
-### Lights that are right when the coding stops
+### Colours that are right when the coding stops
 
-A test saves the command that showed a feature works. At the end of every turn that changed a
-feature, or one it relies on, CodeBlocks runs those commands again by itself. There is no agent
-and no model call, so features turn green or red seconds after Claude stops typing.
+At the end of every turn that changed a feature, CodeBlocks runs that feature's flags again by
+itself. There is no agent and no model call, so the feature turns green or red seconds after
+Claude stops typing.
 
+- Only the feature that was touched is run. What relies on it is tagged "may be affected".
 - Features that share a command share one run.
-- A failure that names a file moves that feature to Broken, with the error on it.
+- A flag that fails moves its feature to Broken, with the flag's name on the button.
 - A command runs by itself only once it is allowed on your computer. One that arrives with a
-  map from someone else waits until you press **Let it run by itself**.
+  map from someone else waits until you press **Let them run by itself**.
+
+### The fix loop
+
+**Have Claude fix it** on a broken feature focuses Claude on that feature and hands it only
+what failed: what each flag expects, and what it got. When Claude finishes, the flags run
+again. While any still fails, Claude is asked again, up to three tries. Then the loop stops
+and says so, and the feature stays under Broken. A message of your own, or **Stop**, ends the
+loop at any point.
+
+### Send a wave
+
+One button runs every feature's flags again, one feature after the other from the top of the
+pane down. While it runs, snow falls behind the pane: small white pixels, each at its own
+speed. Features stay where they are and take their new colour as the wave reaches them, then
+move to their groups when it is over. Features with no flags are passed over. It costs no
+tokens.
 
 ### What a change may have reached
 
 When a feature changes, the green features that rely on it are tagged "may be affected by
-Cart", with a **Retest** button, until they are tested again. Agents break things one feature
+Cart", with a **Retest** button that runs their flags, until they are tested again. Agents break things one feature
 away from where they worked more often than in the feature itself.
-
-### A checklist per feature
-
-Each feature can have three to five checks in plain words that must all hold for it to count
-as working. **Have Claude write the checklist** drafts them. A test has to report every check,
-and Claude cannot mark the feature working while one is unchecked or failed. An edit to the
-feature unchecks them. This is what stops an agent from quietly dropping part of a feature and
-still reporting success.
 
 ### What changed, in plain words
 
@@ -261,8 +303,11 @@ This repository has its own `.codeblocks/` folder, the map of CodeBlocks itself,
 - An error in a terminal or dev server that Claude did not start is not seen, unless you paste
   it into a message.
 - A caught error clears by itself only when the same command runs again and passes there.
-- A quick check is only as good as its command. A feature with no saved command stays yellow
-  after a change until you test it.
+- Green is only as good as the flags. A flag that checks too little passes too easily: read
+  what each one checks and expects under **Checkflags**.
+- A flag's result is found in the test runner's output by the name of its test. Two tests
+  with the same name, or a runner that prints no test names when one fails, cannot be told apart.
+- A feature that cannot be unit tested at all stays yellow.
 - "Nothing imports this file" is a lead, not a verdict: a file a framework, a config or a
   script starts can look unused. Only languages whose imports the scan follows are judged.
 - Without git, hand edits to existing files are not seen, and line counts add up over

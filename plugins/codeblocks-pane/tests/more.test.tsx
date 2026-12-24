@@ -2,8 +2,11 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import type { FeatureMap } from '../types'
-import { buildReport, checksTally, checkWord, dayLabel, dayOf, dependentsOf, parseNumstat } from '../hooks/graph'
+import { allFlagsPass, buildReport, dayLabel, dayOf, dependentsOf, fixBrief, flagsTally, flagWord, indexMap, parseNumstat, readFlagRun, snowSvg, testBrief } from '../hooks/graph'
 import { copiesIn, growthOf, stubsIn, unusedFiles } from '../hooks/leftovers'
+
+// A flag that passed: what a feature needs to start out green.
+const PASSED = { name: 'It works', checks: 'It does its job.', expects: 'The right answer.', file: 'tests/it.test.ts', test: 'it works', state: 'passed' as const }
 
 const PANE = {
   plugin: 'codeblocks-pane',
@@ -25,9 +28,9 @@ const ROOT = '/work/shop'
 const SHOP: FeatureMap = {
   project: 'shop',
   blocks: [
-    { id: 'cart', name: 'Cart', parent: null, files: ['src/cart/store.ts'], status: 'working' },
+    { id: 'cart', name: 'Cart', parent: null, files: ['src/cart/store.ts'], status: 'working', flags: [PASSED] },
     { id: 'mail', name: 'Mail', parent: null, files: ['src/mail/send.ts'] },
-    { id: 'core', name: 'Core', parent: null, files: ['src/lib/db.ts'], status: 'working' },
+    { id: 'core', name: 'Core', parent: null, files: ['src/lib/db.ts'], status: 'working', flags: [PASSED] },
   ],
   edges: [{ from: 'cart', to: 'core', weight: 1 }, { from: 'mail', to: 'core', weight: 1 }],
 }
@@ -50,12 +53,14 @@ function rig(on: On, map: FeatureMap, more: Record<string, string> = {}) {
     // No git unless the test gives the project a tree: the snapshot fails, as outside a repository.
     tree: '',
     diff: (_from: string, _to: string): string => '',
-    store: new Map<string, unknown>(),
+    // Every part of a feature's details is open, as for someone who pressed "Show all".
+    store: new Map<string, unknown>([['sections', '["all"]']]),
     prompts: [] as string[],
+    clock: undefined as unknown as ReturnType<typeof mock.clock>,
     answer: '' as string,
     asked: [] as { system?: string; prompt: string }[],
   }
-  mock.clock(on)
+  world.clock = mock.clock(on)
   on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: 1, isLink: false } }))
   on('command.register', () => ({ value: { command: 'codeblocks' } }))
   on('command.run', () => ({ text: '' }))
@@ -90,6 +95,7 @@ function rig(on: On, map: FeatureMap, more: Record<string, string> = {}) {
     return { value: text }
   })
   on('fs.write', (_, e) => { files.set(e.path, e.text); return { value: undefined } })
+  on('fs.remove', (_, e) => { files.delete((e as unknown as { path: string }).path); return { value: undefined as never } })
   on('store.get', (_, e) => ({ value: world.store.get((e as unknown as { key: string }).key) as never }))
   on('store.set', (_, e) => {
     const set = e as unknown as { key: string; value: unknown }
@@ -152,105 +158,171 @@ test('ripple: a green feature that relies on an edited one says it may be affect
   await $.tool.run({
     tool: 'mcp__codeblocks-pane__update_blocks',
     tool_use_id: 'toolu_1',
-    updates: [{ block: 'cart', status: 'working', note: 'ran the cart tests again' }],
+    updates: [{ block: 'cart', status: 'untested', note: 'looked at it again' }],
   })
   expect(saved().blocks.find(b => b.id === 'cart')?.ripple).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: 'may be affected by Core' })).toBeUndefined()
   await ui.unmount()
 })
 
-test('checklist: every check must pass before Claude can call a feature working, and an edit unchecks them', async ($, on) => {
-  expect(checksTally([{ text: 'a', state: 'passed' }, { text: 'b', state: 'passed', stale: true }, { text: 'c', state: 'failed' }, { text: 'd' }]))
-    .toEqual({ total: 4, passed: 1, failed: 1 })
-  expect(checkWord({ text: 'b', state: 'passed', stale: true })).toBe('not checked')
+const CART_FLAGS = [
+  { name: 'Adding an item', checks: 'Adding an item raises the total.', expects: 'The total grows by the price of the item.', file: 'tests/cart.test.ts', test: 'adds an item' },
+  { name: 'Empty cart', checks: 'A cart with nothing in it has a total.', expects: 'The total is zero.', file: 'tests/cart.test.ts', test: 'empty cart totals zero' },
+]
+const CART_PASS = ' ✓ adds an item (2 ms)\n ✓ empty cart totals zero (1 ms)\n\nTests: 2 passed, 2 total\n'
+const CART_FAIL = [
+  ' ✓ adds an item (2 ms)',
+  ' ✕ empty cart totals zero (3 ms)',
+  '',
+  '  ● empty cart totals zero',
+  '',
+  '    expect(received).toBe(expected)',
+  '',
+  '    Expected: 0',
+  '    Received: 5',
+  '',
+  'Tests: 1 failed, 1 passed, 2 total',
+].join('\n')
 
-  const world = rig(on, { ...SHOP, blocks: SHOP.blocks.map(b => (b.id === 'cart' ? { ...b, status: 'untested' as const } : b)) })
-  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  const cart = () => (JSON.parse(world.files.get(`${ROOT}/.codeblocks/map.json`) ?? '{}') as FeatureMap).blocks.find(b => b.id === 'cart')
-  const tell = (update: Record<string, unknown>) =>
-    $.tool.run({ tool: 'mcp__codeblocks-pane__update_blocks', tool_use_id: 'toolu_x', updates: [{ block: 'cart', ...update }] })
+test('flags, by the rules: what each reported is read from the run, and only flags that name a test count', () => {
+  // A runner that lists each test: the failed one is found by name, with what happened instead.
+  expect(readFlagRun(CART_FAIL, 1, CART_FLAGS)).toEqual([
+    { state: 'passed' },
+    { state: 'failed', got: 'Expected: 0 · Received: 5' },
+  ])
+  expect(readFlagRun(CART_PASS, 0, CART_FLAGS)).toEqual([{ state: 'passed' }, { state: 'passed' }])
+  // A summary line that names the test and the reason.
+  expect(readFlagRun('FAILED tests/test_cart.py::test_empty - AssertionError: assert 5 == 0\n1 failed, 1 passed', 1, [
+    { name: 'Empty', checks: '', expects: '', file: 'tests/test_cart.py', test: 'test_empty' },
+  ])).toEqual([{ state: 'failed', got: 'AssertionError: assert 5 == 0' }])
+  // A quiet run that exited clean passed them all; a quiet run that failed says nothing of any.
+  expect(readFlagRun('ok\n', 0, CART_FLAGS)).toEqual([{ state: 'passed' }, { state: 'passed' }])
+  expect(readFlagRun('Segmentation fault', 139, CART_FLAGS)).toEqual([{}, {}])
+  // A run that named some flags says nothing of one it did not name: it was not run.
+  expect(readFlagRun(' ✓ adds an item (2 ms)\n', 0, CART_FLAGS)).toEqual([{ state: 'passed' }, {}])
+  // A flag in words only is never passed.
+  expect(readFlagRun('ok\n', 0, [{ name: 'Words', checks: 'x', expects: 'y' }])).toEqual([{}])
 
-  // The button asks Claude for a checklist; Claude saves it with the tool.
-  await ui.press({ key: 'block:cart' })
-  await ui.press({ key: 'write-checks' })
-  expect(world.prompts[0]).toContain('Write the checklist for the feature "Cart" (`cart`)')
-  const wrote = await tell({ checks: ['Adding an item raises the total', 'An empty cart totals zero', 'A coupon lowers the total'] })
-  expect(String(wrote.result)).toContain('checklist saved (3 checks)')
-  expect(await ui.find({ type: 'Text', text: /CHECKLIST · 0 of 3 passed/ })).toBeDefined()
+  const flags = [
+    { ...CART_FLAGS[0], state: 'passed' as const },
+    { ...CART_FLAGS[1], state: 'passed' as const, stale: true },
+    { name: 'Words', checks: 'x', expects: 'y', state: 'passed' as const },
+  ] as Parameters<typeof flagsTally>[0]
+  expect(flagsTally(flags)).toEqual({ total: 2, passed: 1, failed: 0, unproven: 1 })
+  expect(flags.map(flagWord)).toEqual(['passed', 'not run', 'not proven'])
+  expect(allFlagsPass(flags)).toBe(false)
+  expect(allFlagsPass([flags[0] as (typeof flags)[number]])).toBe(true)
+  // No flags is not "all passed".
+  expect(allFlagsPass([])).toBe(false)
 
-  // Calling it working with nothing checked is refused: it stays yellow.
-  const early = await tell({ status: 'working', note: 'looks right' })
-  expect(String(early.result)).toContain('not working: its checklist has 3 checks and 0 passed')
-  expect(cart()?.status).toBe('untested')
+  // The wave's snow: one drawing that animates itself, the same every time, well inside the size a drawing may have.
+  const snow = snowSvg()
+  expect(snow).toBe(snowSvg())
+  expect(snow.startsWith('<svg xmlns="http://www.w3.org/2000/svg"')).toBe(true)
+  expect(snow.match(/<g class="f"/g)).toHaveLength(170)
+  expect(snow).toContain('@keyframes fall')
+  expect(snow.length).toBeLessThan(131072)
+  // Nothing a drawing may not hold: no script, no link, no image, no backslash.
+  expect(/<script|href|url\(|<image|\\/.test(snow)).toBe(false)
 
-  // One check failed: the feature is broken, whatever the status asked for.
-  await tell({ status: 'working', checked: [{ check: 1, passed: true }, { check: 2, passed: true }, { check: 3, passed: false, note: 'coupon ignored' }] })
-  expect(cart()?.status).toBe('broken')
-  expect(cart()?.statusNote).toContain('2 of 3 checks passed')
-
-  // All three passed: green, and the button says so.
-  const done = await tell({ status: 'working', note: 'npm test -- cart', checked: [{ check: 3, passed: true, note: 'coupon test passes' }] })
-  expect(String(done.result)).toContain('Cart: marked working.')
-  expect(cart()?.status).toBe('working')
-  expect(await ui.find({ type: 'Text', text: /3\/3 checks/ })).toBeDefined()
-
-  // An edit makes the results old: they no longer count.
-  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/src/cart/store.ts`, old_string: 'a = 1', new_string: 'a = 3' })
-  expect(await ui.find({ type: 'Text', text: /0\/3 checks/ })).toBeDefined()
-  expect(cart()?.checks?.every(c => c.stale === true)).toBe(true)
-
-  // Rewriting the checklist keeps the result of a check whose words did not change.
-  await tell({ checks: ['Adding an item raises the total', 'A coupon cannot make the total negative'] })
-  expect(cart()?.checks?.map(c => c.state)).toEqual(['passed', undefined])
-  await ui.unmount()
+  // The brief for a fix carries only what failed: what it expects, and what it got.
+  const brief = fixBrief(
+    [{ block: SHOP.blocks[0] as FeatureMap['blocks'][number], flags: [{ ...CART_FLAGS[1], state: 'failed', got: 'Expected: 0 · Received: 5' }] as never, command: 'npm test -- cart' }],
+    { n: 2, of: 3 },
+  )
+  expect(brief).toMatch(/^Fix the flags CodeBlocks found failing in the feature "Cart" \(`cart`\)\./)
+  expect(brief).toContain('This is try 2 of 3')
+  expect(brief).toContain('Expects: The total is zero.')
+  expect(brief).toContain('Got: Expected: 0 · Received: 5')
+  expect(brief).not.toContain('Adding an item')
+  // The brief for placing flags names the moving parts the map already knows.
+  expect(testBrief(SHOP, indexMap(SHOP), 'core', '')).toContain('way in: Cart uses it')
+  expect(testBrief(SHOP, indexMap(SHOP), 'cart', '')).toContain('way out: it uses Core')
 })
 
-test('quick check: the command that proved a feature runs again by itself when a turn changes it or what it relies on', async ($, on) => {
-  const world = rig(on, SHOP)
+test('no flags, no green: Claude cannot call a feature working; flags placed with their command are run at once and colour it', async ($, on) => {
+  const world = rig(on, { ...SHOP, blocks: SHOP.blocks.map(b => (b.id === 'cart' ? { id: b.id, name: b.name, parent: null, files: b.files } : b)) })
+  world.shell = command => (command.includes('cart') ? { exitCode: 0, stdout: CART_PASS } : { exitCode: 0, stdout: ' ✓ it works\n' })
+  // The flags are files of the project.
+  world.listing.push('tests/cart.test.ts', 'tests/db.test.ts')
   await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const block = (id: string) => (JSON.parse(world.files.get(`${ROOT}/.codeblocks/map.json`) ?? '{}') as FeatureMap).blocks.find(b => b.id === id)
+  const tell = (id: string, update: Record<string, unknown>) =>
+    $.tool.run({ tool: 'mcp__codeblocks-pane__update_blocks', tool_use_id: 'toolu_x', updates: [{ block: id, ...update }] } as never)
   const endTurn = () => $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer' } as never)
   const settle = () => $.command.run({ command: 'codeblocks', args: '', origin: { kind: 'composer' } } as never)
 
-  // A test records the command that showed each feature works. It is kept, and allowed on this computer.
-  await $.tool.run({
-    tool: 'mcp__codeblocks-pane__update_blocks',
-    tool_use_id: 'toolu_1',
-    // `command` is new: the tool's types are laid out again when the plugin next loads.
-    updates: [
-      { block: 'cart', status: 'working', note: 'cart tests pass', command: 'npm test -- cart' },
-      { block: 'core', status: 'working', note: 'db tests pass', command: 'npm test -- db' },
-    ] as never,
-  })
-  expect(block('cart')?.proof?.command).toBe('npm test -- cart')
-  expect(JSON.parse(String(world.store.get('trusted')))).toEqual([`${ROOT}\nnpm test -- cart`, `${ROOT}\nnpm test -- db`])
+  // Its word is not enough: the feature stays yellow, and the button says why.
+  const early = await tell('cart', { status: 'working', note: 'looks right' })
+  expect(String(early.result)).toContain('Cart: not marked working')
+  expect(block('cart')?.status).toBe('untested')
+  expect(await ui.find({ type: 'Text', text: /· no flags/ })).toBeDefined()
+  expect(world.ran).toEqual([])
 
-  // A turn edits Core. At its end Core's command runs, and Cart's too, because Cart relies on Core.
-  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/src/lib/db.ts`, old_string: 'a = 1', new_string: 'a = 2' })
-  await settle()
-  expect(block('core')?.status).toBe('untested')
-  await endTurn()
-  await until(settle, () => world.ran.length === 2 && block('core')?.status === 'working')
-  expect(world.ran.sort()).toEqual(['npm test -- cart', 'npm test -- db'])
-  expect(block('core')?.status).toBe('working')
-  expect(block('core')?.statusNote).toBe('quick check passed: npm test -- db')
-  expect(block('cart')?.ripple).toBeUndefined()
-
-  // The next turn breaks Core: its command fails and names the file, so Core is red with the error on it.
-  world.ran.length = 0
-  world.shell = command =>
-    command.includes('db')
-      ? { exitCode: 1, stdout: 'src/lib/db.ts(3,1): error TS2322: Type string is not assignable to type number.' }
-      : { exitCode: 0 }
-  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/src/lib/db.ts`, old_string: 'a = 2', new_string: 'a = "2"' })
-  await settle()
-  await endTurn()
-  await until(settle, () => block('core')?.status === 'broken')
-  expect(block('core')?.status).toBe('broken')
-  expect(block('core')?.error?.text).toContain('error TS2322')
+  // Flags, each a unit test, and the command that runs them: the plugin runs it there and then.
+  const placed = await tell('cart', { note: 'placed on the total', flags: CART_FLAGS, command: 'npm test -- cart' })
+  expect(world.ran).toEqual(['npm test -- cart'])
+  expect(String(placed.result)).toContain('Cart: 2 flags placed.')
+  expect(String(placed.result)).toContain('Cart: 2 of 2 flags passed. It is working.')
   expect(block('cart')?.status).toBe('working')
+  expect(block('cart')?.statusNote).toBe('all 2 flags passed')
+  expect(block('cart')?.flags?.map(f => f.state)).toEqual(['passed', 'passed'])
+  // The command may run by itself from now on.
+  expect(JSON.parse(String(world.store.get('trusted')))).toEqual([`${ROOT}\nnpm test -- cart`])
+  expect(await ui.find({ type: 'Text', text: /2\/2 flags/ })).toBeDefined()
+
+  // The flags sit under Checkflags in the details; pressing one opens what it checks and what it expects.
+  await ui.press({ key: 'block:cart' })
+  expect(await ui.find({ type: 'Text', text: '2 of 2 passed' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /The total is zero/ })).toBeUndefined()
+  await ui.press({ key: 'flag:1' })
+  expect(await ui.find({ type: 'Text', text: /A cart with nothing in it has a total/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /The total is zero/ })).toBeDefined()
+  // Each thing has its own line and label: what it checks, what it expects, and the test that carries it.
+  expect(await ui.find({ type: 'Text', text: 'A cart with nothing in it has a total.' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'The total is zero.' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'tests/cart.test.ts' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'empty cart totals zero' })).toBeDefined()
+  await ui.press({ key: 'flag:1' })
+  expect(await ui.find({ type: 'Text', text: /The total is zero/ })).toBeUndefined()
+  // Working is not a button.
+  expect(await ui.find({ key: 'status:working' })).toBeUndefined()
+
+  // Core gets its flags too.
+  await tell('core', { flags: [{ name: 'Connects', checks: 'It opens the database.', expects: 'A connection.', file: 'tests/db.test.ts', test: 'it works' }], command: 'npm test -- db' })
+  expect(block('core')?.status).toBe('working')
+
+  // A turn edits Core. At its end Core's flags run by themselves, and only Core's:
+  // Cart relies on Core, so it is tagged, and its flags wait for a wave or a press.
+  world.ran.length = 0
+  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/src/lib/db.ts`, old_string: 'a = 1', new_string: 'a = 2' })
+  await until(settle, () => block('core')?.flags?.every(f => f.stale === true) === true)
+  expect(block('core')?.status).toBe('untested')
+  expect(block('core')?.flags?.every(f => f.stale === true)).toBe(true)
+  await endTurn()
+  await until(settle, () => block('core')?.status === 'working')
+  expect(world.ran).toEqual(['npm test -- db'])
+  expect(block('core')?.status).toBe('working')
+  expect(block('cart')?.ripple).toEqual(['core'])
+  expect(block('cart')?.status).toBe('working')
+
+  // The next turn breaks Cart: one flag fails, and says what it got where it expected something else.
+  world.ran.length = 0
+  world.shell = command => (command.includes('cart') ? { exitCode: 1, stdout: CART_FAIL } : { exitCode: 0, stdout: ' ✓ it works\n' })
+  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/src/cart/store.ts`, old_string: 'a = 1', new_string: 'a = 5' })
+  await settle()
+  await endTurn()
+  await until(settle, () => block('cart')?.status === 'broken')
+  expect(world.ran).toEqual(['npm test -- cart'])
+  expect(block('cart')?.status).toBe('broken')
+  expect(block('cart')?.statusNote).toBe('1 of 2 flags failed: Empty cart')
+  expect(block('cart')?.flags?.map(f => f.state)).toEqual(['passed', 'failed'])
+  expect(block('cart')?.flags?.[1]?.got).toBe('Expected: 0 · Received: 5')
+  // A failed flag is open without a press, with what it got.
+  expect(await ui.find({ type: 'Text', text: '1 failed · 1 of 2 passed' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Expected: 0 · Received: 5/ })).toBeDefined()
+  expect(await ui.find({ key: 'fix:cart' })).toBeDefined()
 
   // A turn that edits nothing runs nothing.
   world.ran.length = 0
@@ -261,20 +333,158 @@ test('quick check: the command that proved a feature runs again by itself when a
   // A command that arrived with the map, and was never allowed here, does not run by itself.
   world.store.set('trusted', '[]')
   await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
-  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/src/cart/store.ts`, old_string: 'a = 1', new_string: 'a = 5' })
+  await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/src/lib/db.ts`, old_string: 'a = 2', new_string: 'a = 3' })
   await settle()
   await endTurn()
   for (let i = 0; i < 10; i++) await settle()
   expect(world.ran).toEqual([])
-  // Pressing "Check now" runs it once; "Let it run by itself" allows it from then on.
-  await ui.press({ key: 'block:cart' })
-  expect(await ui.find({ type: 'Text', text: /It runs by itself only once you allow it on this computer/ })).toBeDefined()
+  // "Run its flags" runs it once; "Let them run by itself" allows it from then on.
+  await ui.press({ key: 'block:core' })
+  expect(await ui.find({ type: 'Text', text: /it runs by itself only once you allow it on this computer/ })).toBeDefined()
   await ui.press({ key: 'quick' })
-  await until(settle, () => block('cart')?.status === 'working')
-  expect(world.ran).toEqual(['npm test -- cart'])
-  expect(block('cart')?.status).toBe('working')
+  await until(settle, () => block('core')?.status === 'working')
+  expect(world.ran).toEqual(['npm test -- db'])
   await ui.press({ key: 'trust' })
-  expect(JSON.parse(String(world.store.get('trusted')))).toEqual([`${ROOT}\nnpm test -- cart`])
+  expect(JSON.parse(String(world.store.get('trusted')))).toEqual([`${ROOT}\nnpm test -- db`])
+  await ui.unmount()
+})
+
+// A shop where Cart and Core carry flags and their commands, and Mail has none.
+const FLAGGED: FeatureMap = {
+  ...SHOP,
+  blocks: [
+    { id: 'cart', name: 'Cart', parent: null, files: ['src/cart/store.ts'], status: 'broken', statusNote: '1 of 2 flags failed: Empty cart', flags: [{ ...CART_FLAGS[0], state: 'passed' }, { ...CART_FLAGS[1], state: 'failed', got: 'Expected: 0 · Received: 5' }] as never, proof: { command: 'npm test -- cart', at: '2026-01-01T00:00:00.000Z' } },
+    { id: 'mail', name: 'Mail', parent: null, files: ['src/mail/send.ts'] },
+    { id: 'core', name: 'Core', parent: null, files: ['src/lib/db.ts'], flags: [{ name: 'Connects', checks: 'It opens the database.', expects: 'A connection.', file: 'tests/db.test.ts', test: 'it works' }], proof: { command: 'npm test -- db', at: '2026-01-01T00:00:00.000Z' } },
+  ],
+}
+
+test('the fix loop: Claude is kept on a broken feature, its flags run after each try, and it is asked again until they pass or three tries are used', async ($, on) => {
+  const world = rig(on, FLAGGED)
+  world.shell = command => (command.includes('cart') ? { exitCode: 1, stdout: CART_FAIL } : { exitCode: 0, stdout: ' ✓ it works\n' })
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const block = (id: string) => (JSON.parse(world.files.get(`${ROOT}/.codeblocks/map.json`) ?? '{}') as FeatureMap).blocks.find(b => b.id === id)
+  const focus = () => (JSON.parse(world.files.get(`${ROOT}/.codeblocks/focus.json`) ?? '{}') as { blockId?: string | null }).blockId ?? null
+  const endTurn = (isAborted = false) => $.turn.complete({ answer: '', durationMs: 1, isAborted, turnId: 't', reason: 'answer' } as never)
+  const settle = () => $.command.run({ command: 'codeblocks', args: '', origin: { kind: 'composer' } } as never)
+
+  // One press: Claude is focused on the feature and handed only what failed.
+  await ui.press({ key: 'fix:cart' })
+  expect(world.prompts).toHaveLength(1)
+  expect(world.prompts[0]).toMatch(/^Fix the flags CodeBlocks found failing in the feature "Cart"/)
+  expect(world.prompts[0]).toContain('Got: Expected: 0 · Received: 5')
+  expect(world.prompts[0]).toContain('Run them with: `npm test -- cart`')
+  expect(focus()).toBe('cart')
+  expect(await ui.find({ type: 'Text', text: /try 1 of 3 · until its flags pass/ })).toBeDefined()
+
+  // Its turn ends and the flags still fail: it is asked again, by itself.
+  await endTurn()
+  await until(settle, () => world.prompts.length === 2)
+  expect(world.prompts[1]).toContain('This is try 2 of 3')
+  expect(world.ran.filter(c => c.includes('cart'))).toHaveLength(1)
+  await endTurn()
+  await until(settle, () => world.prompts.length === 3)
+  expect(world.prompts[2]).toContain('This is try 3 of 3')
+  // The third try fails too: the loop stops, says so in the log, and lets go of Claude.
+  await endTurn()
+  await until(settle, () => focus() === null)
+  for (let i = 0; i < 6; i++) await settle()
+  expect(world.prompts).toHaveLength(3)
+  expect(focus()).toBe(null)
+  expect(block('cart')?.status).toBe('broken')
+  await ui.press({ key: 'block:cart' })
+  expect(await ui.find({ type: 'Text', text: /still failing after 3 tries/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /until its flags pass/ })).toBeUndefined()
+
+  // Pressed again, and this time the fix holds: the flags pass, the feature is green, the loop is over.
+  await ui.press({ key: 'fix:cart' })
+  expect(world.prompts).toHaveLength(4)
+  world.shell = () => ({ exitCode: 0, stdout: CART_PASS })
+  await endTurn()
+  await until(settle, () => block('cart')?.status === 'working')
+  expect(block('cart')?.status).toBe('working')
+  await until(settle, () => focus() === null)
+  for (let i = 0; i < 6; i++) await settle()
+  expect(await ui.find({ type: 'Text', text: /Cart: every flag passes/ })).toBeDefined()
+  expect(world.prompts).toHaveLength(4)
+
+  // A message of your own while a fix is running takes the loop over: nothing more is asked by itself.
+  world.shell = command => (command.includes('cart') ? { exitCode: 1, stdout: CART_FAIL } : { exitCode: 0 })
+  await ui.press({ key: 'quick' })
+  await until(settle, () => block('cart')?.status === 'broken')
+  await ui.press({ key: 'fix:cart' })
+  expect(world.prompts).toHaveLength(5)
+  await $.prompt.submit({ text: 'wait, look at the coupon code first', wait: true, origin: { kind: 'composer' } } as never)
+  await endTurn()
+  for (let i = 0; i < 10; i++) await settle()
+  expect(world.prompts.filter(p => p.startsWith('Fix the flags'))).toHaveLength(3 + 1 + 1)
+  expect(focus()).toBe(null)
+  await ui.unmount()
+})
+
+test('the wave: one press runs every feature\'s flags again in the order of the pane, with no agent; Test does the same for one feature', async ($, on) => {
+  const world = rig(on, FLAGGED)
+  world.shell = command => (command.includes('cart') ? { exitCode: 0, stdout: CART_PASS } : { exitCode: 0, stdout: ' ✓ it works\n' })
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const block = (id: string) => (JSON.parse(world.files.get(`${ROOT}/.codeblocks/map.json`) ?? '{}') as FeatureMap).blocks.find(b => b.id === id)
+  const settle = () => $.command.run({ command: 'codeblocks', args: '', origin: { kind: 'composer' } } as never)
+
+  // Core has flags that never ran: Test runs them, and sends no agent.
+  await ui.press({ key: 'test:core' })
+  await until(settle, () => block('core')?.status === 'working')
+  expect(world.ran).toEqual(['npm test -- db'])
+  expect(block('core')?.status).toBe('working')
+  expect(block('core')?.statusNote).toBe('all 1 flag passed')
+
+  // The wave goes down the pane: Cart (broken) is first, then Mail, then Core (working).
+  // Snow falls behind the pane while it runs.
+  world.ran.length = 0
+  await ui.press({ key: 'wave' })
+  await until(settle, () => block('cart')?.status === 'working')
+  expect(await ui.find({ type: 'Svg' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Wave · 1 of 3 · Cart$/ })).toBeDefined()
+  // Cart's flags passed: it is green already, and still sits where it was while the wave travels.
+  expect(world.ran).toEqual(['npm test -- cart'])
+  expect(await ui.find({ type: 'Text', text: /Broken · 1 feature/ })).toBeDefined()
+  // The wave moves on in its own time: over Mail, which has no flags, and on to Core.
+  for (let i = 0; i < 80 && (await ui.find({ key: 'wave-stop' })) !== undefined; i++) {
+    await world.clock.advance(120)
+    await settle()
+  }
+  expect(world.ran).toEqual(['npm test -- cart', 'npm test -- db'])
+  expect(block('cart')?.flags?.map(f => f.state)).toEqual(['passed', 'passed'])
+  expect(block('cart')?.flags?.[1]?.got).toBeUndefined()
+  expect(block('mail')?.status).toBeUndefined()
+  // It is over: the snow is gone, the button is back, and the features take their new places.
+  expect(await ui.find({ key: 'wave-stop' })).toBeUndefined()
+  expect(await ui.find({ key: 'wave' })).toBeDefined()
+  expect(await ui.find({ type: 'Svg' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Broken · 0 features/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Working · 2 features/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a map from an earlier version: a green feature with no flags needs a test again, and its checklist becomes flags in words only', async ($, on) => {
+  const old = {
+    ...SHOP,
+    blocks: [
+      { id: 'cart', name: 'Cart', parent: null, files: ['src/cart/store.ts'], status: 'working', checks: [{ text: 'Adding an item raises the total', state: 'passed' }] },
+      { id: 'core', name: 'Core', parent: null, files: ['src/lib/db.ts'], status: 'working', flags: [PASSED] },
+    ],
+    edges: [],
+  } as unknown as FeatureMap
+  rig(on, old)
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /Working · 1 feature/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Needs testing · 1 feature/ })).toBeDefined()
+  await ui.press({ key: 'block:cart' })
+  expect(await ui.find({ type: 'Text', text: /no flags yet: a test places them/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /· not proven/ })).toBeDefined()
+  await ui.press({ key: 'flag:0' })
+  expect(await ui.find({ type: 'Text', text: /Words only: no test carries it yet/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -476,7 +686,7 @@ test('leftovers in the pane: one look tags each feature with what is unused, unf
   // The same turn added 200 lines to a feature of 17: that is said too.
   expect(block('cart')?.size).toBe(217)
   expect(await ui.find({ type: 'Text', text: /^grew 1176% · 1 copied$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'GREW A LOT' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /more lines than when you last looked/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -560,5 +770,42 @@ test('report: one page for the day, from the log alone, saved at the end of ever
   expect(await ui.find({ type: 'Text', text: `Report · ${dayLabel(today)}` })).toBeDefined()
   expect(await ui.find({ key: 'copy-report' })).toBeDefined()
   await ui.press({ key: 'close-report' })
+  await ui.unmount()
+})
+
+test('a feature\'s details are an index: one line for each kind of thing with its headline, opened one at a time or all at once, and remembered', async ($, on) => {
+  const world = rig(on, FLAGGED)
+  // Nothing is open, as on a first visit.
+  world.store.delete('sections')
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'block:core' })
+  // Each line says what it is and its headline; what is behind it is not drawn.
+  expect(await ui.find({ type: 'Text', text: '▸ CHECKFLAGS' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '0 of 1 passed' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'relies on 0 · affects 2' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '1 file' })).toBeDefined()
+  expect(await ui.find({ key: 'flag:0' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'src/lib/db.ts' })).toBeUndefined()
+  // One press opens one line, and it is kept across sessions.
+  await ui.press({ key: 'sec:files' })
+  expect(await ui.find({ type: 'Text', text: '▾ FILES' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'src/lib/db.ts' })).toBeDefined()
+  expect(await ui.find({ key: 'flag:0' })).toBeUndefined()
+  expect(world.store.get('sections')).toBe('["files"]')
+  // It stays open on the next feature looked at.
+  await ui.press({ key: 'block:mail' })
+  expect(await ui.find({ type: 'Text', text: 'src/mail/send.ts' })).toBeDefined()
+  // Cart has a failed flag: its flags are open without a press, with what the flag got.
+  await ui.press({ key: 'block:cart' })
+  expect(await ui.find({ type: 'Text', text: '1 failed · 1 of 2 passed' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Expected: 0 · Received: 5/ })).toBeDefined()
+  // "Show all" opens every line; "Collapse all" closes them.
+  await ui.press({ key: 'sec-all' })
+  expect(await ui.find({ key: 'status:untested' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Nothing recorded yet|Focused Claude|Marked/ })).toBeDefined()
+  await ui.press({ key: 'sec-all' })
+  expect(await ui.find({ key: 'status:untested' })).toBeUndefined()
+  expect(world.store.get('sections')).toBe('[]')
   await ui.unmount()
 })

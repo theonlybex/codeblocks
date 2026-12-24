@@ -215,6 +215,132 @@
       "kind": "note",
       "by": "claude",
       "text": "Before release, the first live look over this project flagged a variable named `todo` as unfinished code. A marker now counts only in capitals and in a comment, and test files are not searched. 27 of 27 tests pass."
+    },
+    {
+      "at": "2026-12-24T20:58:36.936Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: Every change to the map goes through changeMap (one queue) and every save through saveMap. The map file is re-read only when someone else changed it (reloadMap compares with lastMapText): re-reading o"
+    },
+    {
+      "at": "2026-12-24T20:58:36.938Z",
+      "kind": "check",
+      "by": "claude",
+      "text": "Flags placed: 4 · Checkflags built: flags as unit tests, run by the plugin, no green without them, fix loop, wave. Flags placed on those paths."
+    },
+    {
+      "at": "2026-12-24T20:58:37.641Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T20:59:18.956Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T20:59:59.071Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:05:52.463Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: The wave's pixels are an absolutely placed Box drawn first inside the feature's wrapper (position relative), so the card paints over it. Its place down the feature comes from two flexGrow spacers, not"
+    },
+    {
+      "at": "2026-12-24T21:05:53.168Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:06:17.025Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:10:54.178Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: The wave's snow is an Svg (desktop surfaces only) inside an absolutely placed Box drawn first in the pane's root, so everything else paints over it. Its CSS keyframes animate inside the drawing: no cl"
+    },
+    {
+      "at": "2026-12-24T21:10:54.936Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:11:22.651Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:11:27.722Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:11:38.333Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:19:37.516Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: Nothing may add or remove a row while a wave runs. The Wave state holds what each block showed when it began (group, slot button, ripple line, error count) and the pane draws from that until the wave "
+    },
+    {
+      "at": "2026-12-24T21:19:38.312Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:20:32.016Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:29:12.392Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: The details are built by section(id, label, said, body): a two-column line (label, headline) that opens its body. Which sections are open lives in openSections and in the store under 'sections' ('all'"
+    },
+    {
+      "at": "2026-12-24T21:29:13.141Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:33:40.197Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: Inside a section, use pair(label, value): a fixed label column and a value column that wraps under itself. Inline 'Label value' text wraps under the label and reads as one blob. The desktop cuts long "
+    },
+    {
+      "at": "2026-12-24T21:33:40.960Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T23:31:30.813Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
     }
   ],
   "model": [
@@ -295,6 +421,104 @@
       "kind": "status",
       "by": "claude",
       "text": "Marked working: Added dependentsOf, checksTally, checklistBrief, parseNumstat, buildReport, the What changed rules, and the checklist lines of the test brief. Suite passes 27 of 27."
+    },
+    {
+      "at": "2026-12-24T20:58:36.931Z",
+      "kind": "check",
+      "by": "claude",
+      "text": "Flags placed: 4 · Flags placed on the pure rules: status roll-up, line counts, error pinning, reading a flag run."
+    },
+    {
+      "at": "2026-12-24T20:58:37.644Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T20:58:45.190Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked needs testing: changed since it was tested (plugins/codeblocks-pane/hooks/graph.ts)"
+    },
+    {
+      "at": "2026-12-24T20:58:45.194Z",
+      "kind": "edit",
+      "by": "claude",
+      "file": "plugins/codeblocks-pane/hooks/graph.ts",
+      "text": "Edited plugins/codeblocks-pane/hooks/graph.ts",
+      "task": "<!-- reply 10 --> > A feature with no checklist can still go green after one test. a feature with no flgs goes into new category where we se"
+    },
+    {
+      "at": "2026-12-24T20:58:47.371Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked broken: 1 of 4 flags failed: Counting lines"
+    },
+    {
+      "at": "2026-12-24T20:59:11.384Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked broken: 1 of 4 flags failed: Counting lines"
+    },
+    {
+      "at": "2026-12-24T20:59:18.261Z",
+      "kind": "note",
+      "by": "claude",
+      "text": "Added to the notes: readFlagRun finds a flag by its test's name in the runner output. For the reason it failed, it reads the lines under that name up to the next test and prefers Expected/Received lines over a bare error"
+    },
+    {
+      "at": "2026-12-24T20:59:18.960Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T20:59:47.966Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T20:59:58.369Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:06:15.705Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:10:54.939Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:11:23.539Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:11:28.612Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:11:39.176Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:20:32.939Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 4 flags passed"
     }
   ],
   "mapping.scan": [
@@ -360,6 +584,54 @@
       "kind": "status",
       "by": "claude",
       "text": "Marked working: scanProject can now hand back the text of each file it read (used by the leftovers look); the leftovers test reads a five-file project through it and passes."
+    },
+    {
+      "at": "2026-12-24T20:58:36.918Z",
+      "kind": "check",
+      "by": "claude",
+      "text": "Flags placed: 1 · Flag placed on import resolution, using the test that already covers it."
+    },
+    {
+      "at": "2026-12-24T20:58:37.646Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 1 flag passed"
+    },
+    {
+      "at": "2026-12-24T20:59:59.824Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 1 flag passed"
+    },
+    {
+      "at": "2026-12-24T21:06:17.990Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 1 flag passed"
+    },
+    {
+      "at": "2026-12-24T21:11:24.395Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 1 flag passed"
+    },
+    {
+      "at": "2026-12-24T21:11:29.526Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 1 flag passed"
+    },
+    {
+      "at": "2026-12-24T21:11:40.079Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 1 flag passed"
+    },
+    {
+      "at": "2026-12-24T21:20:33.829Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 1 flag passed"
     }
   ],
   "mapping.grouping": [
@@ -392,6 +664,54 @@
       "kind": "status",
       "by": "claude",
       "text": "Marked working: Ran `claude plugin test plugins/codeblocks-pane` with the desktop app's claude 2.1.347: 11 pass, 0 fail. Grouping covered by 'every file lands in one block, and edges come from imports', 'a large folder is split into its sub-folders', 'with no map, one press reads the project once and Claude groups "
+    },
+    {
+      "at": "2026-12-24T20:58:36.927Z",
+      "kind": "check",
+      "by": "claude",
+      "text": "Flags placed: 3 · Flags placed on grouping files into blocks, with and without the model."
+    },
+    {
+      "at": "2026-12-24T20:58:37.648Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 3 flags passed"
+    },
+    {
+      "at": "2026-12-24T20:59:59.827Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 3 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:06:17.993Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 3 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:11:24.398Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 3 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:11:29.530Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 3 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:11:40.083Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 3 flags passed"
+    },
+    {
+      "at": "2026-12-24T21:20:33.832Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked working: all 3 flags passed"
     }
   ],
   "tests": [
@@ -501,6 +821,19 @@
       "kind": "status",
       "by": "claude",
       "text": "Marked working: tests/more.test.tsx added with nine tests for the new features; with pane.test.tsx all 27 pass. Earlier failures were tests reading results before the end-of-turn work finished, and one real lost-write bug, now fixed."
+    },
+    {
+      "at": "2026-12-24T20:50:16.573Z",
+      "kind": "error",
+      "by": "claude",
+      "text": "AssertionError: expect(received).toBeDefined() (plugins/codeblocks-pane/tests/pane.test.tsx)",
+      "file": "plugins/codeblocks-pane/tests/pane.test.tsx"
+    },
+    {
+      "at": "2026-12-24T20:58:36.942Z",
+      "kind": "status",
+      "by": "claude",
+      "text": "Marked needs testing: All 30 tests pass after the checkflags work. The test files carry the flags of the other features; this block has none of its own."
     }
   ],
   "mapping": [

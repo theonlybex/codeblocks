@@ -1,6 +1,6 @@
 // Pure functions over a feature map: index it, work out each block's status,
 // and pick what one level of the map shows.
-import type { Block, Check, Fault, FeatureMap, LineCount, LogEntry, Status } from '../types'
+import type { Block, Fault, FeatureMap, Flag, LineCount, LogEntry, Status } from '../types'
 
 export type Index = {
   byId: Map<string, Block>
@@ -335,8 +335,31 @@ export function featureIndex(map: FeatureMap, idx: Index): string {
   ].join('\n')
 }
 
-// The brief a test agent gets for one block: what to check, how to prove it,
-// and how to report. `guide` is the project's own testing note, if any.
+// The moving parts of a block the map already knows: who imports it, and
+// what it imports. An edge runs from the block that imports to the one imported.
+const CORNERS_MAX = 12
+export function cornersOf(map: FeatureMap, idx: Index, id: string): string[] {
+  const inside = new Set(idx.subtree(id))
+  const name = (x: string) => idx.byId.get(x)?.name ?? x
+  const rows: string[] = []
+  for (const e of map.edges) {
+    const isIn = inside.has(e.to) && !inside.has(e.from)
+    const isOut = inside.has(e.from) && !inside.has(e.to)
+    if (!isIn && !isOut) continue
+    const via = (e.via ?? []).slice(0, 2).map(v => `${v.from} imports ${v.to}`).join('; ')
+    rows.push(
+      isIn
+        ? `way in: ${name(e.from)} uses it${via ? ` (${via})` : ''}`
+        : `way out: it uses ${name(e.to)}${via ? ` (${via})` : ''}`,
+    )
+  }
+
+  return rows.slice(0, CORNERS_MAX)
+}
+
+// The brief a test agent gets for one block: place a flag at each moving part,
+// and record them. The plugin runs them from then on. `guide` is the
+// project's own testing note, if any.
 export function testBrief(map: FeatureMap, idx: Index, id: string, guide: string): string | null {
   const block = idx.byId.get(id)
   if (!block) return null
@@ -346,40 +369,46 @@ export function testBrief(map: FeatureMap, idx: Index, id: string, guide: string
     .map(x => idx.byId.get(x))
     .filter((b): b is Block => b !== undefined && b.files.length > 0)
   const entry = idx.subtree(id).flatMap(x => idx.byId.get(x)?.entrypoints ?? [])
+  const corners = cornersOf(map, idx, id)
   const lines = [
-    `Test one feature of this project and record the result. The feature is "${path}" (\`${id}\`).`,
+    `Place checkflags on one feature of this project and record them. The feature is "${path}" (\`${id}\`).`,
     block.summary ?? '',
     '',
-    'What to test, part by part (record a result for each id):',
+    'A checkflag is a unit test placed at one moving part of the feature. It knows what the feature is expected to do there, and compares that with what happened. Once placed, CodeBlocks runs the flags by itself after every change to the feature, with no agent. You place them once, so place them well.',
+    '',
+    'The parts (record flags for each id):',
     ...parts.flatMap(p => [
       `- ${p.name} (\`${p.id}\`)`,
       ...p.files.slice(0, 40).map(f => `    ${f}`),
-      ...(p.checks?.length
-        ? ['    Checklist, each to be checked and reported:', ...p.checks.map((c, i) => `      ${i + 1}. ${c.text}`)]
+      ...(p.flags?.length
+        ? [
+            '    Flags it already has (keep the ones that still fit, add what is missing):',
+            ...p.flags.map(f => `      - ${f.name}${isProven(f) ? ` [${f.file ?? ''}: ${f.test}]` : ' [words only, no test yet]'}`),
+          ]
         : []),
     ]),
     ...(entry.length ? ['', `Entrypoints: ${entry.join(', ')}`] : []),
+    ...(corners.length ? ['', 'Moving parts the map already knows, from the imports:', ...corners.map(c => `- ${c}`)] : []),
     ...(guide.trim() ? ['', 'How this project is tested (from .codeblocks/notes/testing.md):', guide.trim().slice(0, 3000)] : []),
     '',
     'How to work:',
-    '1. Open the files with the Read tool: the notes kept for this feature arrive with the first file, and may already say how it is tested.',
-    '2. Find how to prove it works: existing tests that cover these files, the project\'s test command, or failing those, running the feature itself.',
-    '3. Run that and read the output.',
-    '4. Record the result with the tool `mcp__codeblocks-pane__update_blocks` (if it is not loaded, load it first with ToolSearch, query `select:mcp__codeblocks-pane__update_blocks`): one update per part id above, each with a `status` and a one-line `note` naming what you ran and what it showed. For a part with a checklist add `checked`: one entry per check, `{ "check": <its number>, "passed": true or false, "note": "what showed it" }`. When one shell command, run from the project root, exits 0 only if this part works, put it in `command`: CodeBlocks runs it again by itself after later changes, with no agent.',
+    '1. Open the files above with the Read tool: the notes kept for this feature arrive with the first file, and may already say how it is tested. Read these files and the project\'s test setup, not the rest of the project.',
+    '2. List the moving parts of each part: every way in (a function, route, command or handler that other code or a person calls), every way out (a call into another feature, the disk, the network, the clock), and each distinct thing it does, including what it does with bad or missing input. Not one happy path: every way it can be used.',
+    `3. Place one flag at each: a unit test in the project's own test files, in the framework the project already uses. If the project has no tests yet, use the test runner built into its language and add no dependency. Give each test a name no other test has: the name is how its result is found in the output. A test the project already has that does this job is a flag already: record it, do not write it twice. ${FLAGS_MIN} to ${FLAGS_MAX} flags a part.`,
+    '4. Simulate what is outside the feature: fake the network, the disk, the clock and other services, so the flags run in seconds, offline, and cost nothing to run again.',
+    '5. Run them once, to see that they run.',
+    '6. Record with the tool `mcp__codeblocks-pane__update_blocks` (if it is not loaded, load it first with ToolSearch, query `select:mcp__codeblocks-pane__update_blocks`): one update per part id, with `flags`: a list of `{ "name": a few words naming the moving part, "checks": what it checks, in one plain sentence, "expects": the expected behaviour, in one plain sentence, "file": the test file, "test": the name of the test exactly as the runner prints it }`; `command`: one shell command, run from the project root, that runs this part\'s flags, prints the name of every test that fails, and exits 0 only when all pass; and a one-line `note`. Leave `status` out: CodeBlocks runs the command itself and colours the feature from what each flag reports. The answer of the tool says what each flag reported.',
     '',
     'Rules:',
-    '- "working" only when you ran something and saw it pass. Reading the code and judging it right is not a test.',
-    '- A part with a checklist is "working" only when every check passed. A check you could not verify is not passed: leave it out of `checked` and say why in the note.',
-    '- "broken" when a test fails or the feature errors: the note carries the command and the error.',
-    '- If nothing can be run (no tests, no way to start it), record "untested" with a note that begins "Could not test:" and says why. Do not guess a colour.',
-    '- Do not change the feature\'s code, and do not fix what fails: report it. Do not edit any file in the project.',
-    '- Other agents may be testing other features at the same time: run tests scoped to this feature where you can, and do not stop or restart processes you did not start.',
+    '- You may add and edit test files only. Do not change the feature\'s code, and do not fix what a flag catches: a failing flag is the finding.',
+    '- Never bend a flag to make it pass. It says what the feature should do, not what it happens to do.',
+    '- If a part cannot be unit tested at all, record no flags for it, and a note that begins "Could not flag:" and says why.',
+    '- Other agents may be testing other features at the same time: run tests scoped to this feature, and do not stop or restart processes you did not start.',
     '- End with one line saying what you recorded.',
   ]
 
   return lines.filter((l, i, all) => !(l === '' && all[i - 1] === '')).join('\n')
 }
-
 // ---- Errors ----------------------------------------------------------------
 
 // An error found in printed output and pinned to a file of the project.
@@ -673,37 +702,167 @@ export const EXPLAIN_RULES = [
 export const explainPrompt = (block: Block, changes: string): string =>
   [`Feature: ${block.name}${block.summary ? ` (${block.summary})` : ''}`, '', changes].join('\n')
 
-// ---- Checklist -------------------------------------------------------------
+// ---- Checkflags ------------------------------------------------------------
 
-export const CHECKS_MAX = 8
-// A check counts only while the code it was made on still stands.
-export const checksTally = (checks: Check[]) => ({
-  total: checks.length,
-  passed: checks.filter(c => c.state === 'passed' && !c.stale).length,
-  failed: checks.filter(c => c.state === 'failed' && !c.stale).length,
-})
-export const checkWord = (c: Check) =>
-  c.stale || !c.state ? 'not checked' : c.state === 'passed' ? 'passed' : 'failed'
+export const FLAGS_MIN = 3
+export const FLAGS_MAX = 12
+// A flag is proven when it names the test that carries it.
+export const isProven = (f: Flag): f is Flag & { test: string } => (f.test ?? '').trim() !== ''
+// Only proven flags count, and a result counts only while the code it was run
+// on still stands.
+export const flagsTally = (flags: Flag[]) => {
+  const proven = flags.filter(isProven)
 
-// What Claude is asked when someone presses "Have Claude write the checklist".
-export function checklistBrief(idx: Index, id: string): string {
-  const block = idx.byId.get(id)
-  const parts = idx
-    .subtree(id)
-    .map(x => idx.byId.get(x))
-    .filter((b): b is Block => b !== undefined && b.files.length > 0)
+  return {
+    total: proven.length,
+    passed: proven.filter(f => f.state === 'passed' && !f.stale).length,
+    failed: proven.filter(f => f.state === 'failed' && !f.stale).length,
+    unproven: flags.length - proven.length,
+  }
+}
+// Green is this and nothing else: it has flags, and every one of them passed.
+export const allFlagsPass = (flags: Flag[]) => {
+  const t = flagsTally(flags)
+
+  return t.total > 0 && t.passed === t.total
+}
+export type FlagWord = 'passed' | 'failed' | 'not run' | 'not proven'
+export const flagWord = (f: Flag): FlagWord =>
+  !isProven(f) ? 'not proven' : f.stale || !f.state ? 'not run' : f.state
+// A mark beside the word, so the state reads without colour.
+export const FLAG_MARK: Record<FlagWord, string> = { passed: '✓', failed: '✕', 'not run': '○', 'not proven': '?' }
+
+const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g
+const RUN_FAILED = /✗|✕|✖|✘|×|\bnot ok\b|\bFAIL(?:ED|URE|S)?\b|\bfail(?:ed|ure|s)?\b|\bERROR\b/
+const RUN_PASSED = /✓|✔|√|\bPASS(?:ED|ES)?\b|\bpass(?:ed|es)?\b|\bok\b/
+// A line that says what happened where something else was expected.
+const GOT_LINE = /AssertionError|assert(?:ion)? failed|\bExpected\b|\bexpected\b|\bReceived\b|\breceived\b|\bActual\b|\bactual\b|\bto (?:be|equal|contain|match|throw|have)\b|!==?|\bnot equal\b|\bError:/
+const GOT_VALUE = /^(?:[-+]\s*)?(?:Expected|Received|Actual|Got|Want)\b\s*:?/i
+const GOT_START = /^(?:\w*Error|assert(?:ion)? failed)\b\s*:?/i
+// A line where the runner starts on another test.
+const NEXT_TEST = /^(?:\((?:pass|fail|skip)\)|✓|✔|√|✗|✕|✖|✘|×|ok\b|not ok\b|PASS\b|FAIL\b)/
+const RUN_LINES = 6000
+const GOT_REACH = 14
+const GOT_CHARS = 240
+
+export type FlagResult = { state?: 'passed' | 'failed'; got?: string }
+
+// What each flag reported in the output of the command that ran them. A flag
+// is found by the name of its test: on a line that says it failed, it failed
+// (and the lines after it say what happened instead); on a line that says it
+// passed, it passed. A run that exited clean without naming any flag passed
+// them all; one that named some says nothing of a flag it did not name.
+export function readFlagRun(output: string, exitCode: number, flags: Flag[]): FlagResult[] {
+  const lines = output.split('\n').slice(-RUN_LINES).map(l => l.replace(ANSI, ''))
+  const isClean = exitCode === 0 && !STILL_FAILING.test(output)
+  // What happened instead, from the lines under the one that named the test,
+  // up to where the next test begins. The values come first ("Expected: 0",
+  // "Received: 5"), then a line that begins with the error, then any line
+  // that mentions one.
+  const gotNear = (at: number, name: string): string | undefined => {
+    const own = (lines[at] ?? '').split(name).slice(1).join(' ').replace(/^[\s:–—-]+/, '').trim()
+    if (GOT_LINE.test(own)) return own
+    const under = lines.slice(at + 1, at + 1 + GOT_REACH).map(l => l.trim())
+    const next = under.findIndex(l => NEXT_TEST.test(l))
+    const near = next >= 0 ? under.slice(0, next) : under
+    const values = near.filter(l => GOT_VALUE.test(l)).slice(0, 2)
+    if (values.length > 0) return values.join(' · ')
+
+    return near.find(l => GOT_START.test(l)) ?? near.find(l => GOT_LINE.test(l))
+  }
+  const found = flags.map((flag): FlagResult & { isSeen: boolean } => {
+    if (!isProven(flag)) return { isSeen: false }
+    const name = flag.test.trim()
+    let hasPassed = false
+    let hasFailed = false
+    let got: string | undefined
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i] ?? ''
+      if (!line.includes(name)) continue
+      // The name itself may hold "fails" or "ok": the rest of the line says how it went.
+      const rest = line.split(name).join(' ')
+      if (RUN_FAILED.test(rest)) hasFailed = true
+      else if (RUN_PASSED.test(rest)) hasPassed = true
+      // Once it is known to have failed, any later mention may carry the reason.
+      if (hasFailed) got = got ?? gotNear(i, name)
+    }
+    if (hasFailed) {
+      return { isSeen: true, state: 'failed', ...(got ? { got: got.replace(/\s+/g, ' ').slice(0, GOT_CHARS) } : {}) }
+    }
+
+    return hasPassed ? { isSeen: true, state: 'passed' } : { isSeen: false }
+  })
+  const isQuiet = !found.some(f => f.isSeen)
+
+  return found.map((f, i): FlagResult => {
+    if (f.state) return { state: f.state, ...(f.got ? { got: f.got } : {}) }
+
+    return isClean && isQuiet && isProven(flags[i] as Flag) ? { state: 'passed' } : {}
+  })
+}
+
+// ---- The wave --------------------------------------------------------------
+
+// The wave shows as snow falling behind the pane: one drawing of small white
+// pixels, each falling at its own speed and swaying a little, the near ones
+// larger, brighter and faster than the far ones. The drawing animates itself,
+// so the pane is not drawn again to move it. It is much taller than a pane and
+// is cut off at the pane's edge; every flake starts part of the way down, so
+// the snow is already falling everywhere when it appears.
+export const SNOW_WIDTH = 800
+export const SNOW_HEIGHT = 6000
+const SNOW_FLAKES = 170
+export function snowSvg(flakes = SNOW_FLAKES): string {
+  // The same snow every time: a small generator with a fixed start.
+  let seed = 20261224
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296
+
+    return seed / 4294967296
+  }
+  const one = (n: number) => Math.round(n * 10) / 10
+  const drawn = Array.from({ length: flakes }, () => {
+    // How near it is: 0 far, 1 near.
+    const near = rand()
+    const size = one(3 + near * 6)
+    const fall = one(95 - near * 55 + rand() * 10)
+    const sway = one(4 + rand() * 5)
+
+    return (
+      `<g class="f" style="animation-duration:${fall}s;animation-delay:-${one(rand() * fall)}s;opacity:${one(0.35 + near * 0.6)}">` +
+      `<rect class="s" x="${Math.round(rand() * (SNOW_WIDTH - 12))}" y="0" width="${size}" height="${size}" style="animation-duration:${sway}s;animation-delay:-${one(rand() * sway)}s"/></g>`
+    )
+  })
 
   return [
-    `Write the checklist for the feature "${block?.name ?? id}" (\`${id}\`) on the CodeBlocks map.`,
-    '',
-    'A checklist is 3 to 5 checks that must all hold for the feature to count as working. Each is one short sentence in plain words, about what the feature does for the person using it, and something a test or a command can show. Not how the code is built.',
-    '',
-    parts.length > 1 ? 'Write one checklist for each of these parts:' : 'The feature:',
-    ...parts.flatMap(p => [`- ${p.name} (\`${p.id}\`)`, ...p.files.slice(0, 20).map(f => `    ${f}`)]),
-    '',
-    'Read the files first. Then save each checklist with the tool `mcp__codeblocks-pane__update_blocks` (if it is not loaded, load it with ToolSearch, query `select:mcp__codeblocks-pane__update_blocks`): `{ "block": "<part id>", "checks": ["...", "..."] }`.',
-    'Do not change any code, and do not mark anything as tested: a test does that.',
-  ].join('\n')
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${SNOW_WIDTH}" height="${SNOW_HEIGHT}" viewBox="0 0 ${SNOW_WIDTH} ${SNOW_HEIGHT}">`,
+    '<style>',
+    `@keyframes fall{from{transform:translateY(-20px)}to{transform:translateY(${SNOW_HEIGHT + 20}px)}}`,
+    '@keyframes sway{from{transform:translateX(-14px)}to{transform:translateX(14px)}}',
+    '.f{animation-name:fall;animation-timing-function:linear;animation-iteration-count:infinite;fill:#ffffff}',
+    '.s{animation-name:sway;animation-timing-function:ease-in-out;animation-iteration-count:infinite;animation-direction:alternate}',
+    // On a light screen white snow would not show.
+    '@media (prefers-color-scheme: light){.f{fill:#8a8f98}}',
+    '</style>',
+    ...drawn,
+    '</svg>',
+  ].join('')
+}
+
+// The features of the whole project in the order the pane lists them, each
+// with its group: what is new or changed, then broken, then needing a test,
+// then working.
+export function paneLayout(map: FeatureMap, idx: Index): { id: string; group: PaneGroup }[] {
+  const features = computeLevel(map, idx, null).nodes.filter(n => n.depth === 1)
+  const isFresh = (id: string) =>
+    idx.subtree(id).some(x => {
+      const b = idx.byId.get(x)
+
+      return b?.isNew === true || (b?.changed?.length ?? 0) > 0
+    })
+  const placed = features.map(f => ({ id: f.id, group: paneGroup(f.status, isFresh(f.id)) }))
+
+  return PANE_GROUPS.flatMap(group => placed.filter(f => f.group === group))
 }
 
 // ---- Ripple ----------------------------------------------------------------
@@ -820,26 +979,61 @@ export function commandShown(command: string, root: string, max = COMMAND_SHOWN)
 export const faultPlace = (fault: Pick<Fault, 'file' | 'line'>) =>
   fault.line !== undefined ? `${fault.file}:${fault.line}` : fault.file
 
+// What Claude is asked to fix in one block: a caught error, flags that
+// failed, or both.
+export type FixItem = { block: Block; fault?: Fault; flags?: Flag[]; command?: string }
+
 // What Claude is asked when someone presses "Have Claude fix it".
-export function fixBrief(items: { block: Block; fault: Fault }[]): string {
+export function fixBrief(items: FixItem[], attempt?: { n: number; of: number }): string {
   const one = items.length === 1
-  const head = one
-    ? `Fix the error CodeBlocks caught in the feature "${items[0]?.block.name}" (\`${items[0]?.block.id}\`).`
-    : `Fix the errors CodeBlocks caught in these features: ${items.map(i => `"${i.block.name}" (\`${i.block.id}\`)`).join(', ')}.`
-  const body = items.map(({ block, fault }) =>
-    [
-      `${block.name}, at ${faultPlace(fault)}:`,
-      '```',
-      fault.excerpt || fault.text,
-      '```',
-      fault.command ? `It came from: \`${fault.command}\`` : 'It was in a message from the user.',
-    ].join('\n'),
-  )
-  const commands = [...new Set(items.map(i => i.fault.command).filter(Boolean))]
-  const tail =
-    commands.length > 0
+  const named = one
+    ? `the feature "${items[0]?.block.name}" (\`${items[0]?.block.id}\`)`
+    : `these features: ${items.map(i => `"${i.block.name}" (\`${i.block.id}\`)`).join(', ')}`
+  const hasFlags = items.some(i => (i.flags?.length ?? 0) > 0)
+  const faults = items.filter(i => i.fault)
+  const head = hasFlags
+    ? `Fix the flags CodeBlocks found failing in ${named}.`
+    : `Fix the error${faults.length > 1 ? 's' : ''} CodeBlocks caught in ${named}.`
+  const body = items.flatMap(({ block, fault, flags, command }) => [
+    ...(fault
+      ? [
+          [
+            `${block.name}, at ${faultPlace(fault)}:`,
+            '```',
+            fault.excerpt || fault.text,
+            '```',
+            fault.command ? `It came from: \`${fault.command}\`` : 'It was in a message from the user.',
+          ].join('\n'),
+        ]
+      : []),
+    ...(flags?.length
+      ? [
+          [
+            `${block.name}: ${flags.length === 1 ? 'this flag' : `these ${flags.length} flags`} failed.`,
+            ...flags.flatMap(f => [
+              `- ${f.name}${f.file ? ` (${f.file}: "${f.test ?? ''}")` : ''}`,
+              `  Checks: ${f.checks}`,
+              `  Expects: ${f.expects}`,
+              `  Got: ${f.got ?? 'not captured: run the command below to see it'}`,
+            ]),
+            ...(command ? [`Run them with: \`${command}\``] : []),
+          ].join('\n'),
+        ]
+      : []),
+  ])
+  const commands = [...new Set(faults.map(i => i.fault?.command).filter(Boolean))]
+  const tail = hasFlags
+    ? `Find the cause in the feature's code and fix it there. Do not change a flag to make it pass; if a flag itself is wrong, say so and why before you touch it. CodeBlocks runs the flags again by itself when you finish${attempt ? `, and asks again while any still fails, up to ${attempt.of} tries` : ''}.`
+    : commands.length > 0
       ? `Find the cause, fix it, then run ${commands.map(c => `\`${c}\``).join(' and ')} again: the feature leaves Broken when that passes. Then record what you verified with the update_blocks tool.`
       : 'Find the cause, fix it, check that it is gone, and record the result with the update_blocks tool.'
 
-  return [head, '', ...body, '', tail].join('\n')
+  return [
+    head,
+    ...(attempt && attempt.n > 1 ? [`This is try ${attempt.n} of ${attempt.of}: the last fix did not make it pass.`] : []),
+    '',
+    ...body,
+    '',
+    tail,
+  ].join('\n')
 }
